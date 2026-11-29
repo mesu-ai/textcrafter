@@ -1,8 +1,36 @@
-//scr/components/Editor.tsx
-import React, { DragEvent, FC, FormEvent, useCallback, useEffect, useRef } from "react";
-import Toolbar from "./Toolbar";
+import React, {
+  ClipboardEvent,
+  DragEvent,
+  FC,
+  FormEvent,
+  KeyboardEvent,
+  MouseEvent,
+  MutableRefObject,
+  PointerEvent as ReactPointerEvent,
+  RefObject,
+  memo,
+  useCallback,
+  useEffect,
+  useRef,
+} from "react";
+import Toolbar, { EditorTheme } from "./Toolbar";
 import "../styles/editor.css";
 import { wrapSelection } from "../utils/wrapSelection";
+import {
+  getSelectionRangeIn,
+  isNodeInside,
+  placeCaretAfter,
+  placeCaretAtEnd,
+  rangeFromPoint,
+  selectRange,
+  toElement,
+} from "../utils/selection";
+import { escapeHtml, normalizeLinkUrl, sanitizeUrl } from "../utils/sanitize";
+import { PasteMode, cleanPastedHTML, textToHTML } from "../utils/paste";
+import { IMAGE_CONTAINER_CLASS, listItemStyle, listStyle } from "../utils/constant";
+import { ensureResponsiveImages, normalizeDeprecatedMarkup } from "../utils/normalize";
+import { addColumn, addRow, deleteTable, removeColumn, removeRow } from "../utils/table";
+import { useIsomorphicLayoutEffect } from "../utils/useIsomorphicLayoutEffect";
 
 export interface EditorProps {
   value: string;
@@ -10,11 +38,713 @@ export interface EditorProps {
   isEditable?: boolean;
   editorClassName?: string;
   toolbarClassName?: string;
+  /** Shown while the editor is empty. */
+  placeholder?: string;
+  /**
+   * "system" (default) follows the OS color scheme. Pass "light" or "dark" when your app has its own
+   * theme toggle (e.g. next-themes `resolvedTheme`, or a Tailwind `dark` class).
+   */
+  theme?: EditorTheme;
   handleImageUpload?: (file: File) => Promise<string>;
   handleImageDelete?: (src: string) => Promise<void>;
+  /**
+   * How pasted content is handled.
+   * - "clean" (default): keeps structure and meaningful formatting (headings, lists, tables, links,
+   *   bold/italic/..., chosen colors) and drops Word/Google Docs/web print styling, so pasted
+   *   content looks like content typed in the editor.
+   * - "keep": like "clean", but also keeps font families and sizes.
+   * - "plain": pastes text only.
+   */
+  pasteMode?: PasteMode;
   onChange: (content: string) => void;
 }
 
+const IMAGE_CONTAINER = IMAGE_CONTAINER_CLASS;
+const SELECTED = "tc-selected";
+/** Hit areas of the CSS pseudo-element controls (keep in sync with editor.css). */
+const DELETE_ZONE = { width: 60, height: 30 };
+const RESIZE_ZONE = 20;
+const MIN_IMAGE_WIDTH = 50;
+/** Content longer than this is never "empty" (skips building textContent on every keystroke). */
+const EMPTY_CHECK_MAX_LENGTH = 100;
+
+/** Commands that must produce CSS (<span style>) instead of deprecated <font> tags. */
+const STYLE_WITH_CSS_COMMANDS = new Set(["foreColor", "hiliteColor", "backColor", "fontName", "fontSize"]);
+
+
+/** `document.execCommand` is deprecated and missing in some environments (jsdom/SSR); never let it throw. */
+const exec = (command: string, value?: string): boolean => {
+  if (typeof document === "undefined" || typeof document.execCommand !== "function") return false;
+  try {
+    return document.execCommand(command, false, value);
+  } catch {
+    return false;
+  }
+};
+
+const execWithCss = (command: string, value?: string): boolean => {
+  exec("styleWithCSS", "true");
+  const ok = exec(command, value);
+  exec("styleWithCSS", "false");
+  return ok;
+};
+
+const readFileAsDataURL = (file: File) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+
+const altFromFile = (file?: File) => (file?.name ? file.name.replace(/\.[^.]+$/, "") : "image");
+
+const buildImageHTML = (src: string, alt: string) =>
+  `<div class="${IMAGE_CONTAINER}" contenteditable="false">` +
+  `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" style="width: 300px; max-width: 100%; height: auto;">` +
+  `</div>`;
+
+const BLOCK_HTML = /<(p|h[1-6]|ul|ol|div|table|blockquote|pre|hr)[\s>]/i;
+/** Blocks that Chrome's insertHTML wrongly nests block content into once they are empty. */
+const MERGE_TARGETS = "h1, h2, h3, h4, h5, h6, blockquote, pre";
+const STYLE_MARK = "data-tc-style";
+
+const isBlank = (text: string) => !text.replace(/ /g, " ").trim();
+
+/**
+ * Chrome's insertHTML puts block content *inside* the target heading/quote when that block is empty,
+ * or would be emptied by replacing the selection (e.g. select-all starting at a heading):
+ * `<h2><p>..</p><ul>..</ul></h2>`. Verified: non-empty targets and paragraphs are handled correctly.
+ * In exactly that case, the target line is turned into a <p> first and the selection is restored.
+ */
+const avoidNestingInEmptiedBlock = (editor: HTMLElement) => {
+  const range = getSelectionRangeIn(editor);
+  if (!range) return;
+
+  const block =
+    range.startContainer === editor
+      ? (editor.childNodes[range.startOffset] as Element | undefined) ?? null
+      : toElement(range.startContainer)?.closest(MERGE_TARGETS) ?? null;
+  if (!block || block.nodeType !== Node.ELEMENT_NODE || !block.matches(MERGE_TARGETS) || !editor.contains(block)) return;
+
+  const before = document.createRange();
+  before.selectNodeContents(block);
+  if (range.startContainer !== editor) before.setEnd(range.startContainer, range.startOffset);
+  const endInside = block.contains(range.endContainer);
+  const after = document.createRange();
+  after.selectNodeContents(block);
+  if (endInside) after.setStart(range.endContainer, range.endOffset);
+  const emptied = isBlank(before.toString()) && (!endInside || isBlank(after.toString()));
+  if (!emptied && !isBlank(block.textContent ?? "")) return;
+
+  const parent = block.parentNode;
+  const previous = block.previousSibling;
+  const { collapsed, endContainer, endOffset } = range;
+
+  const caret = document.createRange();
+  caret.selectNodeContents(block);
+  caret.collapse(true);
+  selectRange(caret);
+  if (!exec("formatBlock", "<p>")) {
+    selectRange(range);
+    return;
+  }
+
+  const replacement = previous ? previous.nextSibling : parent?.firstChild;
+  if (!replacement) return;
+  const restored = document.createRange();
+  restored.setStart(replacement, 0);
+  if (collapsed) restored.collapse(true);
+  else if (endInside) restored.setEnd(replacement, replacement.childNodes.length);
+  else restored.setEnd(endContainer, endOffset);
+  selectRange(restored);
+};
+
+/** Copy every inline style into a data attribute that the browser's insertHTML leaves alone. */
+const markStyles = (html: string): string => {
+  if (!html.includes("style=") || typeof document === "undefined") return html;
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  template.content.querySelectorAll("[style]").forEach((el) => el.setAttribute(STYLE_MARK, el.getAttribute("style") ?? ""));
+  return template.innerHTML;
+};
+
+/** Put the original inline styles back after insertion. */
+const restoreStyles = (root: HTMLElement) => {
+  root.querySelectorAll(`[${STYLE_MARK}]`).forEach((el) => {
+    el.setAttribute("style", el.getAttribute(STYLE_MARK) ?? "");
+    el.removeAttribute(STYLE_MARK);
+  });
+};
+
+const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes("Files");
+
+/** Toggle `data-empty` (drives the placeholder) without touching the DOM when nothing changed. */
+const updateEmptyState = (editor: HTMLElement, html: string) => {
+  const empty =
+    html.length < EMPTY_CHECK_MAX_LENGTH && !editor.textContent?.trim() && !editor.querySelector("img, table, hr, li");
+  const next = String(empty);
+  if (editor.getAttribute("data-empty") !== next) editor.setAttribute("data-empty", next);
+};
+
+interface LatestProps {
+  onChange: (content: string) => void;
+  isServer: boolean;
+  isEditable: boolean;
+  handleImageUpload?: (file: File) => Promise<string>;
+  handleImageDelete?: (src: string) => Promise<void>;
+  pasteMode: PasteMode;
+}
+
+interface EditorViewProps {
+  contentRef: RefObject<HTMLDivElement | null>;
+  /** Last HTML emitted (or applied from `value`), shared with the outer component. */
+  lastHtmlRef: MutableRefObject<string | undefined>;
+  /** Latest callbacks/flags; read at call time so they never need to be props. */
+  latest: MutableRefObject<LatestProps>;
+  isEditable: boolean;
+  editorClassName?: string;
+  toolbarClassName?: string;
+  placeholder?: string;
+  theme: EditorTheme;
+}
+
+/**
+ * The editor UI. Memoized and fed only stable props, so it does NOT re-render while the user types
+ * (even when the parent passes a new inline `onChange` on every render). It re-renders only when
+ * `isEditable`, a class name or the placeholder changes.
+ */
+const EditorView = memo(function EditorView({
+  contentRef,
+  lastHtmlRef,
+  latest,
+  isEditable,
+  editorClassName,
+  toolbarClassName,
+  placeholder,
+  theme,
+}: EditorViewProps) {
+  /** Last selection inside *this* editor; restored before commands run (focus may be in a toolbar input). */
+  const savedRangeRef = useRef<Range | null>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const selectedImageRef = useRef<HTMLElement | null>(null);
+  const dragDepthRef = useRef(0);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  const emitChange = useCallback(() => {
+    const editor = contentRef.current;
+    if (!editor) return;
+    const selected = selectedImageRef.current?.isConnected ? selectedImageRef.current : null;
+    // Strip editor-only state (selected-image outline) from the consumer's HTML; one serialization either way.
+    selected?.classList.remove(SELECTED);
+    const html = editor.innerHTML;
+    selected?.classList.add(SELECTED);
+    updateEmptyState(editor, html);
+    if (html === lastHtmlRef.current) return;
+    lastHtmlRef.current = html;
+    latest.current.onChange(html);
+  }, [contentRef, lastHtmlRef, latest]);
+
+  const saveSelection = useCallback(() => {
+    const range = getSelectionRangeIn(contentRef.current);
+    if (range) savedRangeRef.current = range.cloneRange();
+  }, [contentRef]);
+
+  // Remember the selection while it is inside this editor. `selectionchange` is async, so it is
+  // also saved synchronously on mousedown/click (capture) and on blur, before focus moves away.
+  useEffect(() => {
+    document.addEventListener("selectionchange", saveSelection);
+    return () => {
+      document.removeEventListener("selectionchange", saveSelection);
+      resizeCleanupRef.current?.();
+    };
+  }, [saveSelection]);
+
+  /** Focus the editor and put the selection back where the user left it. */
+  const restoreSelection = useCallback(
+    (preferred?: Range | null): Range => {
+      const editor = contentRef.current as HTMLDivElement;
+      const isUsable = (range?: Range | null): range is Range =>
+        !!range && isNodeInside(editor, range.commonAncestorContainer);
+
+      const current = getSelectionRangeIn(editor);
+      const target = isUsable(preferred)
+        ? preferred
+        : current ?? (isUsable(savedRangeRef.current) ? savedRangeRef.current : null);
+
+      if (document.activeElement !== editor) editor.focus({ preventScroll: true });
+      if (target) {
+        selectRange(target);
+        return target;
+      }
+      return placeCaretAtEnd(editor);
+    },
+    [contentRef]
+  );
+
+  /**
+   * Insert HTML at the selection; native first (keeps undo history), manual Range fallback.
+   *
+   * Chrome's insertHTML has two quirks this works around:
+   * - It deletes inline styles that match the page's CSS (e.g. Tailwind's `border: 0 solid` reset
+   *   removes `border-style` from table cells), so saved HTML would render differently elsewhere.
+   *   Styles are carried in a data attribute and restored after insertion.
+   * - Block content inserted into an empty heading/quote line ends up nested inside it
+   *   (<h2><p>..</p><table>..</table></h2>). That line is turned into a paragraph first.
+   */
+  const insertHTML = useCallback(
+    (html: string) => {
+      const editor = contentRef.current;
+      if (!editor) return;
+
+      if (BLOCK_HTML.test(html)) avoidNestingInEmptiedBlock(editor);
+
+      if (exec("insertHTML", markStyles(html))) {
+        restoreStyles(editor);
+        return;
+      }
+
+      const range = getSelectionRangeIn(editor) ?? placeCaretAtEnd(editor);
+      range.deleteContents();
+      const fragment = range.createContextualFragment(html);
+      const last = fragment.lastChild; // read before insertion empties the fragment
+      range.insertNode(fragment);
+      if (last) placeCaretAfter(last);
+    },
+    [contentRef]
+  );
+
+  const insertLink = useCallback(
+    (raw: string) => {
+      const editor = contentRef.current;
+      const href = normalizeLinkUrl(raw);
+      if (!editor || !href) return;
+      const range = getSelectionRangeIn(editor);
+
+      // Caret inside an existing link: edit it instead of nesting a new one.
+      const existing = toElement(range?.startContainer ?? null)?.closest("a");
+      if (existing && editor.contains(existing)) {
+        existing.setAttribute("href", href);
+        existing.setAttribute("target", "_blank");
+        existing.setAttribute("rel", "noopener noreferrer");
+        return;
+      }
+
+      if (!range || range.collapsed) {
+        insertHTML(`<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(raw.trim())}</a>`);
+        return;
+      }
+
+      if (!exec("createLink", href)) {
+        wrapSelection("a", { href, target: "_blank", rel: "noopener noreferrer" });
+        return;
+      }
+      editor.querySelectorAll("a[href]").forEach((anchor) => {
+        if (anchor.getAttribute("href") === href) {
+          anchor.setAttribute("target", "_blank");
+          anchor.setAttribute("rel", "noopener noreferrer");
+        }
+      });
+    },
+    [contentRef, insertHTML]
+  );
+
+  const toggleList = useCallback(
+    (command: string) => {
+      const editor = contentRef.current;
+      if (!editor) return;
+      exec(command);
+      const list = toElement(getSelectionRangeIn(editor)?.commonAncestorContainer ?? null)?.closest("ul, ol");
+      if (!list || !editor.contains(list)) return;
+      // Same markup as pasted lists (shared helper), so all lists in a document look alike.
+      list.setAttribute("style", listStyle(list.localName === "ol" ? "ol" : "ul", 0));
+      list.querySelectorAll("li").forEach((item) => item.setAttribute("style", listItemStyle));
+    },
+    [contentRef]
+  );
+
+  const applyCommand = useCallback(
+    (command: string, value?: string) => {
+      const editor = contentRef.current;
+      if (!editor || !latest.current.isEditable) return;
+      const range = restoreSelection();
+
+      switch (command) {
+        case "createLink":
+          if (value) insertLink(value);
+          break;
+        case "formatBlock":
+          // Angle brackets are required by older Safari/Firefox and accepted everywhere.
+          if (value) exec("formatBlock", `<${value}>`);
+          break;
+        case "insertHTML":
+          if (value) insertHTML(value);
+          break;
+        case "insertText":
+          if (value && !exec("insertText", value)) insertHTML(escapeHtml(value));
+          break;
+        case "insertUnorderedList":
+        case "insertOrderedList":
+          toggleList(command);
+          break;
+        case "addRow":
+          addRow(editor, range);
+          break;
+        case "removeRow":
+          removeRow(editor, range);
+          break;
+        case "addColumn":
+          addColumn(editor, range);
+          break;
+        case "removeColumn":
+          removeColumn(editor, range);
+          break;
+        case "deleteTable":
+          deleteTable(editor, range);
+          break;
+        default:
+          if (STYLE_WITH_CSS_COMMANDS.has(command)) {
+            if (!execWithCss(command, value) && command === "hiliteColor") execWithCss("backColor", value);
+          } else {
+            exec(command, value);
+          }
+      }
+
+      normalizeDeprecatedMarkup(editor);
+      if (command === "insertHTML") ensureResponsiveImages(editor);
+      emitChange();
+    },
+    [contentRef, emitChange, insertHTML, insertLink, latest, restoreSelection, toggleList]
+  );
+
+  /** Upload (or inline as base64) image files, then insert them together at `target`. */
+  const insertImageFiles = useCallback(
+    async (files: File[], target: Range | null) => {
+      const images = files.filter((file) => file.type.startsWith("image/"));
+      if (images.length === 0) return;
+      const { isServer, handleImageUpload } = latest.current;
+
+      const sources = await Promise.all(
+        images.map(async (file) => {
+          try {
+            const src = isServer && handleImageUpload ? await handleImageUpload(file) : await readFileAsDataURL(file);
+            return sanitizeUrl(src, { allowDataImage: true });
+          } catch (error) {
+            console.error("[textcrafter] Image upload failed:", error);
+            return null;
+          }
+        })
+      );
+
+      const html = sources.map((src, index) => (src ? buildImageHTML(src, altFromFile(images[index])) : "")).join("");
+      const editor = contentRef.current;
+      if (!html || !editor || !latest.current.isEditable) return;
+
+      restoreSelection(target);
+      insertHTML(html);
+      ensureResponsiveImages(editor);
+      emitChange();
+    },
+    [contentRef, emitChange, insertHTML, latest, restoreSelection]
+  );
+
+  const insertImageFromDevice = useCallback(
+    (file: File) => {
+      void insertImageFiles([file], savedRangeRef.current);
+    },
+    [insertImageFiles]
+  );
+
+  const insertImageFromURL = useCallback(
+    (url: string) => {
+      const src = sanitizeUrl(url, { allowDataImage: true });
+      const editor = contentRef.current;
+      if (!src || !editor || !latest.current.isEditable) return;
+      restoreSelection();
+      insertHTML(buildImageHTML(src, "image"));
+      ensureResponsiveImages(editor);
+      emitChange();
+    },
+    [contentRef, emitChange, insertHTML, latest, restoreSelection]
+  );
+
+  // ---- Drag & drop (scoped to this editor instance; overlay toggled without a React render) ----
+
+  const setOverlay = (visible: boolean) => overlayRef.current?.classList.toggle("tc-drop-overlay-visible", visible);
+
+  const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasFiles(event) || !isEditable) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setOverlay(true);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasFiles(event) || !isEditable) return; // let native text drag & drop work
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasFiles(event)) return;
+    // dragleave also fires when moving over child elements; count depth to avoid flicker.
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setOverlay(false);
+  };
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault(); // never let the browser navigate to the dropped file
+    dragDepthRef.current = 0;
+    setOverlay(false);
+    const editor = contentRef.current;
+    if (!editor || !isEditable) return;
+
+    // Insert where the pointer is, in the editor that received the drop.
+    let range = rangeFromPoint(event.clientX, event.clientY);
+    if (range && !isNodeInside(editor, range.startContainer)) range = null;
+    const insideImage = toElement(range?.startContainer ?? null)?.closest(`.${IMAGE_CONTAINER}`);
+    if (range && insideImage) {
+      range.setStartAfter(insideImage);
+      range.collapse(true);
+    }
+    void insertImageFiles(Array.from(event.dataTransfer.files), range ?? savedRangeRef.current);
+  };
+
+  // Enter should create <p> (like the toolbar and paste output), not Chrome's default <div>.
+  // The setting is document-wide, so the previous value is restored when the editor loses focus.
+  const previousSeparatorRef = useRef<string | null>(null);
+  const applyParagraphSeparator = () => {
+    try {
+      previousSeparatorRef.current =
+        typeof document.queryCommandValue === "function" ? document.queryCommandValue("defaultParagraphSeparator") || null : null;
+    } catch {
+      previousSeparatorRef.current = null;
+    }
+    exec("defaultParagraphSeparator", "p");
+  };
+  const restoreParagraphSeparator = () => {
+    const previous = previousSeparatorRef.current;
+    previousSeparatorRef.current = null;
+    if (previous && previous !== "p") exec("defaultParagraphSeparator", previous);
+  };
+
+  /** Insert plain text; newlines become paragraphs (native insertText keeps undo history). */
+  const insertPlainText = (text: string) => {
+    if (!text) return;
+    if (!exec("insertText", text)) insertHTML(textToHTML(text, escapeHtml));
+  };
+
+  const handlePaste = (event: ClipboardEvent<HTMLDivElement>) => {
+    const editor = contentRef.current;
+    const data = event.clipboardData;
+    if (!editor || !data || !isEditable) return;
+    const types = Array.from(data.types ?? []);
+    const files = Array.from(data.files ?? []).filter((file) => file.type.startsWith("image/"));
+
+    // Copied image (no text alongside). Office apps also put a picture of copied *text* on the
+    // clipboard; in that case the text wins.
+    if (files.length && !types.includes("text/plain")) {
+      event.preventDefault();
+      void insertImageFiles(files, getSelectionRangeIn(editor)?.cloneRange() ?? null);
+      return;
+    }
+
+    const text = data.getData("text/plain");
+    const html = types.includes("text/html") ? data.getData("text/html") : "";
+    const mode = latest.current.pasteMode;
+    event.preventDefault();
+
+    const stats = { droppedImages: 0 };
+    const clean = mode !== "plain" && html ? cleanPastedHTML(html, mode, stats) : "";
+    if (stats.droppedImages) {
+      console.warn(
+        `[textcrafter] ${stats.droppedImages} pasted image(s) were skipped: their source is a local file the reader can't load. Insert them with the image button instead.`
+      );
+    }
+    if (clean) {
+      insertHTML(clean);
+      ensureResponsiveImages(editor);
+    } else {
+      insertPlainText(text);
+    }
+    normalizeDeprecatedMarkup(editor);
+    emitChange();
+  };
+
+  const handleInput = (event: FormEvent<HTMLDivElement>) => {
+    const editor = contentRef.current;
+    if (!editor) return;
+    // Typing can't create <font>/<strike>; only paste, drop, browser formatting and undo can.
+    // Skipping the scan for plain typing keeps keystrokes O(1) in DOM queries.
+    const inputType = (event.nativeEvent as InputEvent).inputType;
+    if (!inputType || /^(insertFrom|format|history)/.test(inputType)) normalizeDeprecatedMarkup(editor);
+    emitChange();
+  };
+
+  // ---- Image selection, deletion and resizing ----
+
+  const clearImageSelection = () => {
+    selectedImageRef.current?.classList.remove(SELECTED);
+    selectedImageRef.current = null;
+  };
+
+  const selectImage = (container: HTMLElement) => {
+    clearImageSelection();
+    container.classList.add(SELECTED);
+    selectedImageRef.current = container;
+  };
+
+  const removeImage = (container: HTMLElement) => {
+    const src = container.querySelector("img")?.getAttribute("src");
+    if (selectedImageRef.current === container) selectedImageRef.current = null;
+    container.remove();
+    emitChange();
+    const { isServer, handleImageDelete } = latest.current;
+    if (isServer && handleImageDelete && src) {
+      Promise.resolve(handleImageDelete(src)).catch((error) => console.error("[textcrafter] Image delete failed:", error));
+    }
+  };
+
+  const handleClick = (event: MouseEvent<HTMLDivElement>) => {
+    const container = (event.target as HTMLElement).closest<HTMLElement>(`.${IMAGE_CONTAINER}`);
+    const wasSelected = !!container && container === selectedImageRef.current;
+    clearImageSelection();
+    if (!container || !isEditable || !contentRef.current?.contains(container)) return;
+
+    const rect = container.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    // The "remove" badge is a ::after pseudo-element in the top-right corner. It is visible on hover,
+    // or once selected on touch devices (no hover), so a first tap there only selects the image.
+    const canHover = typeof window.matchMedia !== "function" || window.matchMedia("(hover: hover)").matches;
+    if ((wasSelected || canHover) && x >= rect.width - DELETE_ZONE.width && y <= DELETE_ZONE.height) {
+      removeImage(container);
+    } else {
+      selectImage(container);
+    }
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const selected = selectedImageRef.current;
+    if (!selected) return;
+    if (event.key === "Backspace" || event.key === "Delete") {
+      event.preventDefault();
+      removeImage(selected);
+    } else if (event.key === "Escape" || event.key.length === 1) {
+      clearImageSelection();
+    }
+  };
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!isEditable) return;
+    const container = (event.target as HTMLElement).closest<HTMLElement>(`.${IMAGE_CONTAINER}.${SELECTED}`);
+    const img = container?.querySelector("img");
+    const editor = contentRef.current;
+    if (!container || !img || !editor) return;
+
+    const rect = container.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    if (x < rect.width - RESIZE_ZONE || y < rect.height - RESIZE_ZONE) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    const startWidth = img.getBoundingClientRect().width;
+    const maxWidth = editor.clientWidth || Number.POSITIVE_INFINITY;
+    let frame = 0;
+    let pendingX = startX;
+
+    // Apply at most one width change per animation frame while dragging.
+    const applyWidth = () => {
+      frame = 0;
+      const width = Math.min(maxWidth, Math.max(MIN_IMAGE_WIDTH, startWidth + pendingX - startX));
+      img.style.width = `${Math.round(width)}px`;
+      img.style.height = "auto"; // keep aspect ratio, also when max-width kicks in
+    };
+    const onMove = (moveEvent: PointerEvent) => {
+      pendingX = moveEvent.clientX;
+      if (!frame) frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(applyWidth) : (applyWidth(), 0);
+    };
+    const cleanup = () => {
+      if (frame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
+      frame = 0;
+      document.removeEventListener("pointermove", onMove);
+      document.removeEventListener("pointerup", onUp);
+      document.removeEventListener("pointercancel", onUp);
+      resizeCleanupRef.current = null;
+    };
+    const onUp = () => {
+      const hadPendingFrame = frame !== 0;
+      cleanup();
+      if (hadPendingFrame) applyWidth(); // flush the last position
+      emitChange();
+    };
+    resizeCleanupRef.current?.();
+    resizeCleanupRef.current = cleanup;
+    document.addEventListener("pointermove", onMove);
+    document.addEventListener("pointerup", onUp);
+    document.addEventListener("pointercancel", onUp);
+  };
+
+  return (
+    <div
+      className={`textcrafter${isEditable ? " tc-editable" : ""} ${editorClassName ?? "tc-frame"}`}
+      data-textcrafter-theme={theme === "system" ? undefined : theme}
+      onMouseDownCapture={saveSelection}
+      onClickCapture={saveSelection}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      <Toolbar
+        onCommand={applyCommand}
+        onInsertImageFromDevice={insertImageFromDevice}
+        onInsertImageFromURL={insertImageFromURL}
+        toolbarClassName={toolbarClassName}
+        editorRef={contentRef}
+        disabled={!isEditable}
+        theme={theme}
+      />
+
+      <div ref={overlayRef} className="tc-drop-overlay" aria-hidden="true">
+        Drop Your Image Here
+      </div>
+
+      <div
+        className="tc-content"
+        data-testid="editor"
+        data-placeholder={placeholder}
+        ref={contentRef}
+        contentEditable={isEditable}
+        suppressContentEditableWarning
+        role="textbox"
+        aria-multiline="true"
+        aria-readonly={!isEditable}
+        aria-placeholder={placeholder}
+        onInput={handleInput}
+        onPaste={handlePaste}
+        onClick={handleClick}
+        onKeyDown={handleKeyDown}
+        onPointerDown={handlePointerDown}
+        onFocus={applyParagraphSeparator}
+        onBlur={() => {
+          restoreParagraphSeparator();
+          saveSelection();
+          clearImageSelection();
+        }}
+      />
+    </div>
+  );
+});
+EditorView.displayName = "TextCrafterEditorView";
+
+/**
+ * Controlled rich-text editor. This outer component is intentionally tiny: it only syncs `value`
+ * into the DOM and keeps the latest callbacks in a ref. The heavy UI lives in `EditorView`.
+ */
 const Editor: FC<EditorProps> = ({
   value,
   onChange,
@@ -22,338 +752,48 @@ const Editor: FC<EditorProps> = ({
   isEditable = true,
   editorClassName,
   toolbarClassName,
+  placeholder,
+  theme = "system",
+  pasteMode = "clean",
   handleImageUpload,
   handleImageDelete,
 }) => {
-  const editorRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  /** Last HTML we emitted (or applied), to tell our own updates apart from external `value` changes. */
+  const lastHtmlRef = useRef<string | undefined>(undefined);
+  const latest = useRef<LatestProps>({ onChange, isServer, isEditable, handleImageUpload, handleImageDelete, pasteMode });
 
-  const applyCommand = useCallback((command: string, value?: string) => {
-    const editor = editorRef.current;
-    if (!editor) return;
+  useIsomorphicLayoutEffect(() => {
+    latest.current = { onChange, isServer, isEditable, handleImageUpload, handleImageDelete, pasteMode };
+  });
 
-    try {
-      switch (command) {
-        case "createLink":
-          if (value) handleCreateLink(value);
-          break;
-
-        case "formatBlock":
-          if (value) document.execCommand("formatBlock", false, value);
-          break;
-        case "insertHTML":
-          handleHTMLInsertion(editor, value);
-          break;
-        case "insertUnorderedList":
-          handleListInsertion(command, "disc");
-          break;
-        case "insertOrderedList":
-          handleListInsertion(command, "decimal");
-          break;
-        default:
-          document.execCommand(command, false, value || "");
-      }
-
-      editor.focus();
-      onChange(editor.innerHTML);
-    } catch (error) {
-      console.log("Error applying command:", error);
+  // Sync external `value` into the DOM only when it differs from what we emitted (keeps the caret
+  // stable). For the echo of our own onChange this is a single string comparison.
+  useIsomorphicLayoutEffect(() => {
+    const editor = contentRef.current;
+    if (!editor || value === lastHtmlRef.current) return;
+    const html = value ?? "";
+    if (editor.innerHTML !== html) {
+      editor.innerHTML = html;
+      normalizeDeprecatedMarkup(editor); // upgrade legacy <font>/<strike> content
     }
-  }, [onChange]);
-
-  const handleCreateLink = (href: string) => {
-    wrapSelection("a", { href, target: "_blank", title: href });
-  };
-
-  const handleHTMLInsertion = (editor: HTMLElement, value?: string) => {
-    if (!value) return;
-
-    if (value.includes('<table id="editor-custom-table"')) {
-      editor.innerHTML += value;
-    } else {
-      const selection = window.getSelection();
-      const range = selection?.getRangeAt(0);
-
-      if (!range) return;
-
-      range.deleteContents();
-      const fragment = range.createContextualFragment(value);
-      range.insertNode(fragment);
-
-      const lastNode = fragment.lastChild || fragment.firstChild;
-
-      if (lastNode && lastNode.parentNode) {
-        const newRange = document.createRange();
-        newRange.setStartAfter(lastNode);
-        newRange.collapse(true);
-        selection?.removeAllRanges();
-        selection?.addRange(newRange);
-      }
-    }
-  };
-
-  const handleListInsertion = (command: string, listStyleType: string) => {
-    document.execCommand(command);
-    const selection = window.getSelection();
-    if (!selection || selection.rangeCount === 0) return;
-
-    const range = selection?.getRangeAt(0);
-    let node = range.commonAncestorContainer as HTMLElement;
-
-    // If node is a text node, get its parent
-    if (node.nodeType === Node.TEXT_NODE) {
-      node = node.parentElement!;
-    }
-
-    // Find the closest list element (UL or OL)
-    let listElement = node;
-    while (
-      listElement &&
-      !(listElement.tagName === "UL" || listElement.tagName === "OL") &&
-      listElement.parentElement &&
-      listElement !== editorRef.current
-    ) {
-      listElement = listElement.parentElement!;
-    }
-
-    if (
-      listElement &&
-      (listElement.tagName === "UL" || listElement.tagName === "OL")
-    ) {
-      const listStyles = `
-      margin: 10px 0px 10px 20px;
-      padding-left: 0;
-      list-style-position: inside;
-      list-style-type: ${listStyleType};
-    `;
-      listElement.setAttribute("style", listStyles);
-
-      const listItems = listElement.querySelectorAll("li");
-      listItems.forEach((item) => {
-        item.setAttribute("style", "margin: 4px 0; padding: 0;");
-      });
-    }
-  };
-
-  const handleInsertImageFromURL = (imageURL: string) => {
-    const editor = editorRef.current;
-    if (!editor || !imageURL) return;
-    editor.focus();
-    // const imgHtml = `<div class="image-container" contenteditable="false"><img src="${imageURL}" alt="uploaded image"/></div>`;
-    const imgHTML = `<div class="image-container" contenteditable="false"><img src="${imageURL}" alt="uploaded image" style="width: 300px; height: auto;"/></div>`;
-    applyCommand("insertHTML", imgHTML);
-    // onChange(editor.innerHTML);
-  };
-
-  const handleInsertImageFromDevice = async (file: File) => {
-    const editor = editorRef.current;
-    if (!editor) return;
-    editor.focus();
-
-    let imageURL: string;
-
-    if (isServer && handleImageUpload) {
-      imageURL = await handleImageUpload(file);
-    } else {
-      imageURL = await new Promise<string>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = (event) => {
-          resolve(event.target?.result as string);
-        };
-        reader.readAsDataURL(file);
-      });
-    }
-
-    // const imgHTML = `<div class="image-container"><img src="${imageURL}" alt="uploaded image"/></div>`;
-    const imgHTML = `<div class="image-container" contenteditable="false"><img src="${imageURL}" alt="uploaded image" style="width: 300px; height: auto;"/></div>`;
-    applyCommand("insertHTML", imgHTML);
-  };
-
-  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const overlay = document.getElementById("editor-drop-overlay");
-    if (overlay) overlay.style.display = "flex";
-  };
-
-  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const overlay = document.getElementById("editor-drop-overlay");
-    if (overlay) overlay.style.display = "none";
-  };
-
-  const handleDrop = async (
-    e: DragEvent<HTMLDivElement>,
-    isServer: boolean
-  ) => {
-    e.preventDefault();
-    const overlay = document.getElementById("editor-drop-overlay");
-    if (overlay) overlay.style.display = "none";
-
-    const files = Array.from(e.dataTransfer.files);
-
-    const editor = editorRef.current;
-
-    if (!editor || files.length === 0) return;
-    editor.focus();
-    const file = files[0];
-    if (!file.type.startsWith("image/")) return;
-
-    let imageURL: string;
-
-    if (isServer && handleImageUpload) {
-      imageURL = await handleImageUpload(file);
-    } else {
-      imageURL = await new Promise<string>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = (event) => {
-          resolve(event.target?.result as string);
-        };
-        reader.readAsDataURL(file);
-      });
-    }
-    // const imgHtml = `<div class="image-container" contenteditable="false"><img src="${imageURL}" alt="uploaded image"/></div>`;
-    const imgHTML = `<div class="image-container" contenteditable="false"><img src="${imageURL}" alt="uploaded image" style="width: 300px; height: auto;"/></div>`;
-    applyCommand("insertHTML", imgHTML);
-  };
-
-  const handleInput = (e: FormEvent<HTMLDivElement>) => {
-    e.preventDefault();
-
-    if (editorRef.current) {
-      onChange(editorRef.current.innerHTML);
-    }
-  };
-
-  const handleContainerClick = (e: React.MouseEvent) => {
-    const target = e.target as HTMLElement;
-
-    if (target.closest(".toolbar")) {
-      e.preventDefault();
-      e.stopPropagation();
-      return;
-    }
-
-    const container = target.closest(".image-container");
-    if (!container) {
-      document.querySelectorAll(".image-container.selected").forEach((img) => {
-        img.classList.remove("selected");
-      });
-      return;
-    }
-
-    // Remove selection from all other images
-    document.querySelectorAll(".image-container.selected").forEach((img) => {
-      img.classList.remove("selected");
-    });
-
-    // Detect pseudo-element click (matches ::after zone)
-    const rect = container.getBoundingClientRect();
-    const offsetX = e.clientX - rect.left;
-    const offsetY = e.clientY - rect.top;
-
-    // Delete button zone (top-right 70x27px)
-    if (offsetX > rect.width - 70 && offsetY < 27) {
-      container.remove();
-      onChange(editorRef.current ? editorRef.current.innerHTML : "");
-
-      const imgSrc = container.querySelector("img")?.src;
-      if (isServer && handleImageDelete && imgSrc) {
-        handleImageDelete(imgSrc);
-      }
-    } else {
-      // Add selection to clicked image
-      container.classList.add("selected");
-    }
-  };
-
-  const handleMouseDown = (e: React.MouseEvent) => {
-    const target = e.target as HTMLElement;
-    const container = target.closest(".image-container.selected");
-
-    if (!container) return;
-
-    const img = container.querySelector("img") as HTMLImageElement;
-    if (!img) return;
-
-    const rect = container.getBoundingClientRect();
-    const offsetX = e.clientX - rect.left;
-    const offsetY = e.clientY - rect.top;
-
-    // Check if resize handle (bottom-right 20x20px) is clicked
-    const isResizeHandle =
-      offsetX > rect.width - 20 && offsetY > rect.height - 20;
-
-    if (!isResizeHandle) return;
-
-    e.preventDefault();
-    e.stopPropagation();
-
-    const startX = e.clientX;
-    // const startY = e.clientY;
-    const startWidth = img.offsetWidth;
-    const startHeight = img.offsetHeight;
-    const aspectRatio = startHeight / startWidth;
-
-    const handleMouseMove = (moveEvent: globalThis.MouseEvent) => {
-      const deltaX = moveEvent.clientX - startX;
-      const newWidth = Math.max(100, startWidth + deltaX);
-      const newHeight = newWidth * aspectRatio;
-
-      img.style.width = `${newWidth}px`;
-      img.style.height = `${newHeight}px`;
-    };
-
-    const handleMouseUp = () => {
-      document.removeEventListener("mousemove", handleMouseMove);
-      document.removeEventListener("mouseup", handleMouseUp);
-      onChange(editorRef.current ? editorRef.current.innerHTML : "");
-    };
-
-    document.addEventListener("mousemove", handleMouseMove);
-    document.addEventListener("mouseup", handleMouseUp);
-  };
-
-  useEffect(() => {
-    if (editorRef.current && editorRef.current.innerHTML !== value) {
-      editorRef.current.innerHTML = value;
-    }
+    lastHtmlRef.current = value;
+    updateEmptyState(editor, html);
   }, [value]);
 
   return (
-    <div
-      id="editor-container"
-      className={`editor-canvas ${isEditable ? "editor-canvas-editable" : ""} ${
-        editorClassName ?? "default-editor-canvas"
-      }`}
-      onClick={handleContainerClick}
-      onMouseDown={handleMouseDown}
-    >
-      <Toolbar
-        onCommand={applyCommand}
-        onInsertImageFromDevice={handleInsertImageFromDevice}
-        onInsertImageFromURL={handleInsertImageFromURL}
-        toolbarClassName={toolbarClassName}
-      />
-
-      <div id="editor-drop-overlay" className="drop-overlay">
-        Drop Your Image Here
-      </div>
-
-      <div
-        id="content-area"
-        data-testid="editor"
-        ref={editorRef}
-        contentEditable={isEditable}
-        suppressContentEditableWarning={true}
-        onDrop={(e) => handleDrop(e, isServer)}
-        onDragOver={(e) => handleDragOver(e)}
-        onDragLeave={(e) => handleDragLeave(e)}
-        onInput={handleInput}
-        role="textbox"
-      >
-        {/* Content here */}
-      </div>
-    </div>
+    <EditorView
+      contentRef={contentRef}
+      lastHtmlRef={lastHtmlRef}
+      latest={latest}
+      isEditable={isEditable}
+      editorClassName={editorClassName}
+      toolbarClassName={toolbarClassName}
+      placeholder={placeholder}
+      theme={theme}
+    />
   );
 };
+Editor.displayName = "TextCrafterEditor";
 
 export default Editor;

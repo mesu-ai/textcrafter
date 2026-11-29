@@ -2,40 +2,37 @@ import terser from "@rollup/plugin-terser";
 import typescript from "@rollup/plugin-typescript";
 import postcss from "rollup-plugin-postcss";
 
-const devMode = process.env.NODE_ENV === 'development';
+const devMode = process.env.NODE_ENV === "development";
+
+// Lets Next.js App Router (React Server Components) import the editor without a wrapper file.
+const banner = '"use client";';
 
 export default {
-  input: 'src/index.ts',
+  input: "src/index.ts",
   output: [
     {
-      file: 'dist/index.js',
-      format: 'esm',
-      name: 'TextCrafter',
-      exports: 'named', // Ensure named exports are preserved
-      sourcemap: devMode ? 'inline' : false,
-      globals: {
-        react: 'React',
-        'react-dom': 'ReactDOM',
-      },
+      file: "dist/index.js",
+      format: "esm",
+      exports: "named",
+      banner,
+      sourcemap: devMode ? "inline" : false,
     },
     {
-      file: 'dist/index.cjs.js',
-      format: 'cjs',
-      exports: 'named', // Preserve named exports for CommonJS
-      sourcemap: devMode ? 'inline' : false,
-      globals: {
-        react: 'React',
-        'react-dom': 'ReactDOM',
-      },
+      // `.cjs` is required: package.json has "type": "module", so a `.js` file would be parsed as ESM.
+      file: "dist/index.cjs",
+      format: "cjs",
+      exports: "named",
+      banner,
+      sourcemap: devMode ? "inline" : false,
     },
   ],
-  external: ['react', 'react-dom'],
+  external: ["react", "react-dom", /^react\//],
   plugins: [
-    typescript({ tsconfig: 'tsconfig.json' }),
+    typescript({ tsconfig: "tsconfig.json" }),
     postcss({
-      extract: 'styles.min.css',
+      extract: "styles.min.css",
       minimize: !devMode,
     }),
-    !devMode && terser(),
+    !devMode && terser({ compress: { directives: false } }),
   ],
 };

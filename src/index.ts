@@ -1,10 +1,10 @@
-import './styles/editor.css';
-import Editor, { EditorProps } from './components/Editor';
-import Toolbar, { ToolbarProps } from './components/Toolbar';
+import "./styles/editor.css";
+import Editor from "./components/Editor";
+import Toolbar from "./components/Toolbar";
 
-// Named exports
 export { Editor, Toolbar };
-export type { EditorProps, ToolbarProps };
+export type { EditorProps } from "./components/Editor";
+export type { ToolbarProps, EditorTheme } from "./components/Toolbar";
+export type { PasteMode } from "./utils/paste";
 
-// Default export should be a single component if needed
 export default Editor;
