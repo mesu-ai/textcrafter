@@ -6,18 +6,21 @@
 
 ## Key Features
 
-- **Rich Text Formatting**: Bold, italic, underline, strikethrough, custom font families, and font sizes.
-- **Text Alignment**: Align text left, center, right, or justify.
-- **Lists**: Support for unordered and ordered lists.
-- **Tables**: Easily add or remove rows and columns.
-- **Links & Images**: Insert links and images (via URLs).
-- **Undo & Redo**: Restore previous actions quickly.
-- **Customizable Toolbar & Editor**: Extend and style the toolbar to match your design.
-- **Dark & Light Mode Support**: Automatic theme detection with CSS variable customization.
-- **Image Resize**: Drag-to-resize functionality with aspect ratio support.
-- **Cross-Compatible**: Compatible with React, Next.js, TypeScript, and JavaScript.
-- **Drag-and-Drop Image Upload**: Drag images directly into the editor for easy insertion.
-- **External Media Management**: Upload images to a server when dropped or selected. No security risk.
+- **Rich Text Formatting**: Bold, italic, underline, strikethrough, font family and size, text and highlight color.
+- **Blocks & Alignment**: Headings, blockquote, code block, horizontal line; align left, center, right or justify.
+- **Lists**: Bulleted and numbered lists.
+- **Tables**: Insert from a size grid; add or remove rows and columns where the caret is; delete tables.
+- **Links**: Add or edit links; `example.com` becomes `https://example.com`.
+- **Images**: Upload, paste, drag and drop (multiple files, dropped exactly where you point), or insert by URL. Select, resize with aspect ratio kept, and delete.
+- **Your Own Image Storage**: Upload images to your server instead of embedding them as base64.
+- **Undo & Redo**, **read-only mode** and a **placeholder**.
+- **Dark & Light Mode**: Follows the OS by default, or your app's own theme toggle through the `theme` prop.
+- **Customizable Styling**: CSS variables plus your own editor and toolbar classes.
+- **Multiple Editors per Page**: Every instance is fully isolated. All internal classes are namespaced (`tc-`), so the editor's CSS and your app's CSS never clash.
+- **Mobile Friendly**: Click/tap dropdowns that stay inside the screen, larger touch targets, touch image resize.
+- **Fast**: Typing doesn't re-render the editor or the toolbar, even with an inline `onChange`. About 12 KB gzipped.
+- **Clean, Safe HTML Output**: Colors and fonts are written as `<span style>` (no deprecated `<font>`/`<strike>`), links get `rel="noopener noreferrer"`, and `javascript:` URLs are rejected.
+- **Works Everywhere**: React 16.8–19, Next.js (App Router and Pages Router), TypeScript and JavaScript.
 
 ---
 
@@ -152,10 +155,12 @@ export default App;
    import "textcrafter/dist/styles.min.css";
    ```
 
-2. **Add the Editor Component in Page Components**  
-   Use the `Editor` component in your page-level components.
+2. **Add the Editor Component in a Client Component**  
+   The editor holds state (`value`/`onChange`), so the component that renders it must be a Client Component. Start the file with `"use client"`.
 
    ```tsx
+   "use client";
+
    import React, { useState } from "react";
    import { Editor } from "textcrafter";
 
@@ -212,15 +217,35 @@ export default App;
 
 ## Configuration
 
-TextCrafter offers extensive configuration options to customize the editor to fit your project's requirements:
+### `Editor` props
 
-- **Font Family**: Choose from fonts like Arial, Courier New, Times New Roman, etc.
-- **Font Size**: Select font sizes ranging from Tiny to Huge.
-- **Text Formatting**: Toggle bold, italic, underline, and strikethrough.
-- **Text Alignment**: Align text to the left, center, right, or fully justify it.
-- **Lists**: Add ordered and unordered lists for organized content.
-- **Tables**: Insert and configure tables with customizable rows and columns.
-- **Image Handling**: Upload, delete, and resize images with server-side integration.
+| Prop | Type | Default | Description |
+| --- | --- | --- | --- |
+| `value` | `string` | — | HTML content (controlled). |
+| `onChange` | `(html: string) => void` | — | Called with the new HTML after every change. |
+| `isEditable` | `boolean` | `true` | `false` makes the editor read-only and disables the toolbar. |
+| `placeholder` | `string` | — | Text shown while the editor is empty. |
+| `theme` | `"system" \| "light" \| "dark"` | `"system"` | `"system"` follows the OS. Pass `"light"`/`"dark"` when your app has its own theme toggle. |
+| `isServer` | `boolean` | `false` | Use `handleImageUpload` / `handleImageDelete` instead of inlining images as base64. |
+| `handleImageUpload` | `(file: File) => Promise<string>` | — | Upload an image and resolve with its URL. Errors are caught and logged. |
+| `handleImageDelete` | `(src: string) => Promise<void>` | — | Called when an image is removed from the editor. |
+| `editorClassName` | `string` | — | Replaces the default editor frame styles. |
+| `toolbarClassName` | `string` | — | Replaces the default toolbar styles. |
+
+### Toolbar features
+
+- **Font Family / Size**: Arial, Courier New, Georgia, Tahoma, Times New Roman, Verdana; sizes Tiny (10px) to Huge (48px).
+- **Text Formatting**: Bold, italic, underline, strikethrough, clear formatting, text & highlight color.
+- **Text Alignment**: Left, center, right, justify.
+- **Lists**: Bulleted and numbered lists.
+- **Tables**: Pick a size from the grid. Add/remove rows and columns next to the cell your caret is in, or delete the table.
+- **Links**: Select text and add a link (typing `example.com` becomes `https://example.com`). With the caret inside a link, the same button edits it.
+- **Images**: Upload, paste, drag and drop, or insert by URL. Click an image to select it; drag the corner handle to resize, press Delete/Backspace or the "remove" badge to delete.
+- **Blocks & Symbols**: Headings, blockquote, code block, common symbols and emoji.
+
+### Security note
+
+TextCrafter blocks `javascript:`/`data:` URLs in links and images and escapes inserted values, but `onChange` returns raw HTML. **Always sanitize the HTML on your server (e.g. with DOMPurify) before rendering content that came from users.**
 
 ---
 
@@ -230,51 +255,67 @@ TextCrafter provides extensive customization options through CSS variables and c
 
 ### Available CSS Variables
 
-TextCrafter exposes the following CSS variables for customization:
+All variables have built-in light and dark defaults, so the editor looks right without any setup. Dark defaults follow the OS, or the `theme` prop (see [Theme Toggle Example](#theme-toggle-example)). Set only the ones you want to change.
 
 ```css
-/* Button Styling */
---textcrafter-button-bg: Background color for primary buttons
---textcrafter-button-bg-hover: Hover state for primary buttons
---textcrafter-button-secondary-bg: Background color for secondary buttons
+/* Buttons */
+--textcrafter-button-bg: Background color for toolbar buttons
+--textcrafter-button-bg-hover: Hover state for toolbar buttons
+--textcrafter-button-secondary-bg: Background color for secondary buttons (URL "attach" buttons)
 --textcrafter-button-secondary-bg-hover: Hover state for secondary buttons
 
 /* Dropdown & Toolbar */
---textcrafter-dropdown-bg: Dropdown menu background color
+--textcrafter-dropdown-bg: Dropdown panel background color
 --textcrafter-border: Border color for UI elements
+--textcrafter-toolbar-bg: Default toolbar background
+--textcrafter-text: Default toolbar text color
+
+/* Accents & content */
+--textcrafter-accent: Active buttons, links, selection outline, drop overlay
+--textcrafter-active-bg: Background of active (pressed) buttons
+--textcrafter-muted: Placeholder and blockquote text
+--textcrafter-code-bg: Code block background
+--textcrafter-editor-bg: Editor background (transparent by default)
+--textcrafter-overlay-bg: "Drop your image here" overlay background
+--textcrafter-danger: Image "remove" badge
 ```
+
+How overrides behave:
+
+- **Your value always wins.** A variable you set anywhere (`:root`, a wrapper, your `editorClassName`/`toolbarClassName`, or your own `.dark` selector) overrides the built-in default, regardless of CSS import order.
+- **Scope it to customize one editor.** Set the variable on a wrapper or your `editorClassName` to change a single editor. Setting it on `:root` changes all of them.
+- **An override applies in both themes.** If you set colors only for light mode, they are also used in dark mode, which can produce dark text on a dark toolbar. Override colors in pairs (background *and* text), and give dark values under your own dark selector:
+
+```css
+:root {
+  --textcrafter-button-bg: #ffffff;
+  --textcrafter-text: #111111;
+}
+.dark {
+  --textcrafter-button-bg: #1e1e1e;
+  --textcrafter-text: #eeeeee;
+}
+```
+
+- `--textcrafter-toolbar-bg` and `--textcrafter-text` style the default toolbar frame. If you pass `toolbarClassName`, that class replaces the frame, so style it there. Likewise, `editorClassName` replaces the default editor border and padding.
+
+Headings, paragraphs and lists inside the editor have built-in styles that survive global CSS resets such as Tailwind's preflight. They use low specificity, so a rule like `.custom-editor h1 { font-size: 2.5rem; }` overrides them.
 
 ### Customization in React
 
 #### Step 1: Create Custom Styles
 
-Create a custom CSS file to override the CSS variables and customize toolbar/editor appearance:
+Create a custom CSS file. You don't need to repeat the default colors: light and dark defaults are built in, so set only what you want to change.
 
 ```css
 /* custom-styles.css */
+
+/* Colors: only what you want to change (this one works in light and dark mode). */
 :root {
-  /* Light mode (default) */
-  --textcrafter-button-bg: #ffffff;
-  --textcrafter-button-bg-hover: #e0e0e0;
-  --textcrafter-button-secondary-bg: #f2f2f2;
-  --textcrafter-button-secondary-bg-hover: #f0f7ff;
-  --textcrafter-dropdown-bg: #ffffff;
-  --textcrafter-border: #ddd;
+  --textcrafter-accent: #7c3aed;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    /* Dark mode */
-    --textcrafter-button-bg: #2d2d2d;
-    --textcrafter-button-bg-hover: #383838;
-    --textcrafter-button-secondary-bg: #323232;
-    --textcrafter-button-secondary-bg-hover: #213547;
-    --textcrafter-dropdown-bg: #383838;
-    --textcrafter-border: #6f6e6f;
-  }
-}
-
-/* Customize toolbar appearance */
+/* Frames: these classes replace the default toolbar/editor frame. */
 .custom-toolbar {
   background-color: #f3f3f3;
   border: 1px solid #ebebeb;
@@ -282,7 +323,6 @@ Create a custom CSS file to override the CSS variables and customize toolbar/edi
   box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
 }
 
-/* Customize editor appearance */
 .custom-editor {
   padding: 10px;
   background-color: white;
@@ -290,6 +330,10 @@ Create a custom CSS file to override the CSS variables and customize toolbar/edi
   border-radius: 5px;
 }
 
+/*
+ * Dark versions of your frames. This media query follows the OS setting.
+ * If you pass the `theme` prop, use your app's dark selector instead (e.g. `.dark .custom-toolbar`).
+ */
 @media (prefers-color-scheme: dark) {
   .custom-toolbar {
     background-color: #282628;
@@ -338,56 +382,7 @@ export default App;
 
 #### For App Router (Next.js 13+)
 
-1. **Create your custom styles file:**
-
-```css
-/* app/styles/textcrafter-custom.css */
-:root {
-  --textcrafter-button-bg: #ffffff;
-  --textcrafter-button-bg-hover: #e0e0e0;
-  --textcrafter-button-secondary-bg: #f2f2f2;
-  --textcrafter-button-secondary-bg-hover: #f0f7ff;
-  --textcrafter-dropdown-bg: #ffffff;
-  --textcrafter-border: #ddd;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --textcrafter-button-bg: #2d2d2d;
-    --textcrafter-button-bg-hover: #383838;
-    --textcrafter-button-secondary-bg: #323232;
-    --textcrafter-button-secondary-bg-hover: #213547;
-    --textcrafter-dropdown-bg: #383838;
-    --textcrafter-border: #6f6e6f;
-  }
-}
-
-.custom-toolbar {
-  background-color: #f3f3f3;
-  border: 1px solid #ebebeb;
-  border-radius: 5px;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-}
-
-.custom-editor {
-  padding: 10px;
-  background-color: white;
-  border: 1px solid #ababab;
-  border-radius: 5px;
-}
-
-@media (prefers-color-scheme: dark) {
-  .custom-toolbar {
-    background-color: #282628;
-    border: 1px solid #6f6e6f;
-  }
-
-  .custom-editor {
-    background-color: #383838;
-    border: 1px solid #6f6e6f;
-  }
-}
-```
+1. **Create your custom styles file** at `app/styles/textcrafter-custom.css`, with the same content as `custom-styles.css` in [Customization in React](#customization-in-react).
 
 2. **Import styles in your layout.tsx:**
 
@@ -471,58 +466,9 @@ export default function HomePage() {
 }
 ```
 
-### Advanced Customization with Image Handling
-
-```tsx
-import { useState } from "react";
-import { Editor } from "textcrafter";
-import "textcrafter/dist/styles.min.css";
-import "./custom-styles.css";
-
-function App() {
-  const [editorContent, setEditorContent] = useState("");
-
-  const handleImageUpload = async (file: File): Promise<string> => {
-    const formData = new FormData();
-    formData.append("image", file);
-
-    const response = await fetch("/api/upload-image", {
-      method: "POST",
-      headers: {
-        Authorization: "Bearer token",
-      },
-      body: formData,
-    });
-    const data = await response.json();
-    return data.imageUrl;
-  };
-
-  const handleImageDelete = async (imgSrc: string) => {
-    await fetch(`/image-delete?src=${encodeURIComponent(imgSrc)}`, {
-      method: "DELETE",
-    });
-  };
-
-  return (
-    <div>
-      <h1>Advanced TextCrafter Editor</h1>
-      <Editor
-        isServer
-        value={editorContent}
-        onChange={setEditorContent}
-        toolbarClassName="custom-toolbar"
-        editorClassName="custom-editor"
-        handleImageUpload={handleImageUpload}
-        handleImageDelete={handleImageDelete}
-      />
-    </div>
-  );
-}
-
-export default App;
-```
-
 ### Theme Toggle Example
+
+By default the editor follows the operating system theme. If your app has its own light/dark toggle, pass it with the `theme` prop, so the editor matches your app even when the OS setting differs:
 
 ```tsx
 import { useState } from "react";
@@ -534,23 +480,45 @@ function App() {
   const [isDarkMode, setIsDarkMode] = useState(false);
 
   return (
-    <div style={{ colorScheme: isDarkMode ? "dark" : "light" }}>
+    <div>
       <button onClick={() => setIsDarkMode(!isDarkMode)}>
         Toggle {isDarkMode ? "Light" : "Dark"} Mode
       </button>
 
-      <Editor
-        value={editorContent}
-        onChange={setEditorContent}
-        toolbarClassName="custom-toolbar"
-        editorClassName="custom-editor"
-      />
+      <Editor value={editorContent} onChange={setEditorContent} theme={isDarkMode ? "dark" : "light"} />
     </div>
   );
 }
 
 export default App;
 ```
+
+With **next-themes**: `const { resolvedTheme } = useTheme();` then `<Editor theme={resolvedTheme === "dark" ? "dark" : "light"} ... />`.
+
+---
+
+## Upgrading from 2.0
+
+- The editor no longer uses element ids, and every internal class is now namespaced with `tc-`, so the editor's CSS can't clash with your app's classes in either direction. If you targeted the old ids or classes in CSS, use these instead:
+
+  | 2.0 | Now |
+  | --- | --- |
+  | `#editor-container` / `.editor-canvas` | `.textcrafter` |
+  | `.default-editor-canvas` | `.tc-frame` (removed when you pass `editorClassName`) |
+  | `.editor-canvas-editable` | `.tc-editable` |
+  | `#content-area` | `.tc-content` |
+  | `#toolbar` / `.toolbar` | `.tc-toolbar` |
+  | `.default-toolbar-class` | `.tc-toolbar-frame` (removed when you pass `toolbarClassName`) |
+  | `#editor-drop-overlay` | `.tc-drop-overlay` |
+  | `#font-group`, `#color-group`, ... / `.toolbar-group` | `.tc-group.tc-group-font`, `.tc-group-color`, ... |
+  | `.active` (toolbar button) | `.tc-active` |
+  | `.selected` (image) | `.tc-selected` |
+
+  Prefer the `--textcrafter-*` variables and the `editorClassName`/`toolbarClassName` props over internal classes where you can. The content markup saved in your HTML is unchanged (`image-container`, `table-wrapper`), so CSS you wrote for displaying saved posts keeps working. A leftover `selected` class that 2.0 saved into image markup is removed automatically when the content is loaded.
+- New tables are created without `id="editor-custom-table"` and with empty cells. Existing tables keep working.
+- Toolbar dropdowns now open on click/tap instead of hover.
+- The CommonJS build moved to `dist/index.cjs` (resolved automatically through `exports`).
+- If you use `<Toolbar>` on its own, table actions now arrive through `onCommand` as `addRow`, `removeRow`, `addColumn`, `removeColumn` and `deleteTable`, and symbols as `insertText`.
 
 ---
 
@@ -560,7 +528,16 @@ Contributions are highly welcome! To contribute:
 
 1. Fork this repository.
 2. Make your changes in a new branch.
-3. Submit a pull request, and our team will review it promptly.
+3. Check them locally:
+
+   ```bash
+   npm install
+   npm run typecheck
+   npm test
+   npm run build
+   ```
+
+4. Submit a pull request, and our team will review it promptly.
 
 ---
 

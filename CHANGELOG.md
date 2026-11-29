@@ -1,5 +1,64 @@
 # Changelog
 
+## [Unreleased]
+
+### Performance
+- Typing no longer re-renders the editor UI. The editor is split into a tiny controlled shell and a memoized view fed only stable props, so the toolbar and editor body don't re-render on keystrokes, even when `onChange` is an inline arrow function (verified with React render tracking in Chrome).
+- Toolbar controls (buttons, selects, color pickers, dropdowns) are memoized with hoisted icons and stable callbacks. A selection change re-renders only the controls whose state changed. Typing in the link/image URL fields re-renders only that panel, and dragging a color picker re-renders only that picker.
+- Per keystroke: one HTML serialization, no full-document scans (deprecated-markup cleanup runs only for paste/drop/format/undo input), no placeholder check for non-trivial content, and no DOM writes when nothing changed.
+- Drag-over and image resize cause no React renders (class toggles / one style write per animation frame).
+- Measured in a Next.js 15 production build: ~1.5 ms per keystroke on a normal document; ~7 ms on a 2,000-paragraph (157 KB) document, of which ~6 ms is the browser's own contenteditable editing.
+
+### CSS isolation
+- Element ids were replaced by namespaced `tc-` classes (`.textcrafter`, `.tc-toolbar`, `.tc-content`, `.tc-active`, ...), and every rule is scoped to the editor. Previously the generic class names could restyle the host app's own `.toolbar`, buttons, headings and lists, and host rules such as `.toolbar`, `.content-area`, `.active` and `.open` could restyle the editor. Verified in Chrome: no leaks in either direction. See "Upgrading from 2.0" in the README for the class map.
+- A leftover `selected` class that older versions saved into image markup is removed when content is loaded.
+
+### Theming
+- New `theme` prop (`"system"` | `"light"` | `"dark"`, also on `Toolbar`). Previously the editor always followed the OS setting, so apps with their own theme toggle (next-themes, Tailwind `dark` class) showed a dark editor on a light page, or the other way round.
+- `--textcrafter-*` variables are now read-only for TextCrafter: built-in defaults live in private `--tc-*` variables. Any value you set (`:root`, a wrapper, an editor/toolbar class, your own `.dark` selector) always wins, regardless of import order.
+- Native controls inside the editor (select lists, color pickers, scrollbars) now use the editor's color scheme.
+
+### Fixed (styling)
+- Headings, paragraphs and lists inside the editor kept their look under global CSS resets (e.g. Tailwind preflight made headings plain text and removed bullets). Content styles are built in with low specificity, so your own CSS still overrides them.
+- Table colors are translucent, so new tables are readable in dark mode; tables created by older versions are fixed up inside the editor.
+- Selects show a dropdown arrow (light and dark); table action labels wrap on narrow screens instead of overflowing.
+
+### Dependencies
+- TypeScript 6.0, Jest 30, jsdom 26 (via jest-environment-jsdom 30), @testing-library/jest-dom 8, @types/react 19, Rollup 4.69, @rollup/plugin-terser 1.0. TypeScript 7 (native) is not used yet: it has no JavaScript compiler API, which `@rollup/plugin-typescript` and ts-jest need.
+- Removed unused `@testing-library/user-event` and `ts-node` (Jest config is now `jest.config.js`).
+- `react`/`react-dom` peer range is now `>=16.8` (hooks are required).
+
+### Fixed
+- **Multiple editors on one page**: dropped images, the drop overlay, the "Browse files" button, table actions and active-format detection always targeted the first editor (shared ids). Every instance is now isolated.
+- **Responsive dropdowns**: table, link, image, alignment and symbol panels were clipped by the editor (`overflow-y: auto`) or pushed off-screen on small devices. Panels now open on click/tap, close on outside click/Escape, and are kept inside the viewport.
+- **Deprecated HTML**: text color, highlight, font family and font size produced `<font>` tags and strikethrough produced `<strike>`. Output is now `<span style="...">` and `<s>`, and legacy `<font>`/`<strike>` content (stored or pasted) is upgraded automatically.
+- Table add/remove row/column did not call `onChange` and always edited the first table on the page; they now edit the table containing the caret.
+- Inserting a table replaced the whole editor content (`innerHTML +=`), losing the caret and undo history; it is now inserted at the caret.
+- Images and tables are inserted with the native editing command, so Undo/Redo work for them.
+- Images are dropped at the pointer position; multiple files are supported; dragging text inside the editor no longer shows the image overlay or blocks native text drag & drop; dropping on the toolbar no longer opens the file in the browser.
+- The image `selected` class and the temporary link highlight `<span>` leaked into the `onChange` HTML.
+- Image resize distorted images when `max-width` applied; resize now keeps the aspect ratio and works with touch (pointer events).
+- Upload and delete failures are caught and logged instead of causing unhandled promise rejections.
+- The CommonJS build (`dist/index.cjs.js`) could not be loaded because the package is `"type": "module"`; it is now `dist/index.cjs` with an `exports` map.
+- CSS variables had no defaults, so buttons and borders were invisible unless the app defined every variable.
+
+### Security
+- `javascript:`, `vbscript:` and non-image `data:` URLs are rejected for links and images; inserted URLs and file names are HTML-escaped.
+- Links open with `rel="noopener noreferrer"`.
+
+### Added
+- `placeholder` prop.
+- Paste images from the clipboard; Delete/Backspace removes a selected image.
+- "Delete Table" action; editing an existing link when the caret is inside it; bare domains become `https://` links and emails become `mailto:` links.
+- Accessible names, `aria-pressed` and `aria-expanded` on toolbar controls; `role="toolbar"`.
+- Larger touch targets on touch screens; built-in light/dark defaults for all `--textcrafter-*` variables plus new tokens (`--textcrafter-accent`, `--textcrafter-toolbar-bg`, `--textcrafter-text`, ...).
+- `"use client"` directive in the bundle for the Next.js App Router.
+
+### Changed
+- Element ids were replaced by classes (see "Upgrading from 2.0" in the README).
+- Colors are applied when the color picker closes, so one pick is one undo step.
+- Tooling: TypeScript `moduleResolution: bundler` (type-check was failing), Jest only runs `*.test.ts(x)` files, CI runs on Node 22/24 with type-check, coverage and build.
+
 ## [2.0.0] - 2026-01-15
 
 ### Added

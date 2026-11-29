@@ -1,29 +1,22 @@
 {
   "compilerOptions": {
-    "types": [
-      "jest",
-      "@testing-library/jest-dom"
-    ],
     "target": "es2017",
+    "lib": ["ES2017", "DOM", "DOM.Iterable"],
     "module": "ESNext",
+    "moduleResolution": "bundler",
     "jsx": "react",
     "strict": true,
     "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "isolatedModules": true,
+    "forceConsistentCasingInFileNames": true,
+    "noUncheckedSideEffectImports": true,
     "declaration": true,
-    // "moduleResolution": "node",
+    "rootDir": "./src",
     "outDir": "./dist",
     "importHelpers": true,
-    "allowSyntheticDefaultImports": true // Ensure default import compatibility
+    "types": []
   },
   "include": ["src"],
-  "exclude": [
-    "node_modules",
-    "dist",
-    "src/__tests__",
-    "src/**/*.test.tsx",
-    "src/**/*.test.ts",
-    "src/**/*.spec.tsx",
-    "src/**/*.spec.ts",
-    "src/__mocks__"
-  ]
+  "exclude": ["node_modules", "dist", "src/__tests__", "src/**/*.test.ts", "src/**/*.test.tsx"]
 }

@@ -1,459 +1,620 @@
-/* Editor Area */
-#editor-container.editor-canvas {
-  overflow-y: auto;
-  font-family: Arial, sans-serif;
-  text-align: start;
-  position: relative;
+/*
+ * TextCrafter styles.
+ *
+ * Naming & isolation
+ * - Every UI class is prefixed `tc-` and every rule is scoped under `.textcrafter` (the editor root)
+ *   or `.tc-toolbar` (the toolbar, which can also be used on its own). So:
+ *     - our CSS never styles elements of the host app (no generic `.toolbar`, `.active`, ...);
+ *     - generic host CSS (`.active`, `.selected`, `.toolbar`, Bootstrap/Tailwind utilities) never
+ *       matches editor elements, and global element rules (`button`, `h1`, `ul`) lose to our scoped rules.
+ * - No ids: several editors can live on one page.
+ * - Content markup that is saved into the user's HTML keeps its historical class names
+ *   (`image-container`, `table-wrapper`); they are only styled inside `.textcrafter`.
+ *
+ * Theming
+ * - Public API: the `--textcrafter-*` variables. TextCrafter only READS them (never defines them), so a
+ *   value you set anywhere — :root, a wrapper, your editor/toolbar class, a `.dark` selector — always
+ *   wins, in any import order.
+ * - Defaults: private `--tc-*` variables on the editor and toolbar, used as the fallback of every
+ *   `var(--textcrafter-x, var(--tc-x))`. They follow the OS theme, or the `theme` prop
+ *   (`data-textcrafter-theme="light" | "dark"`), which apps with a theme toggle should pass.
+ */
+.textcrafter,
+.tc-toolbar {
+  --tc-text: #1f2328;
+  --tc-muted: #6a737d;
+  --tc-accent: #2977ff;
+  --tc-active-bg: #f0f7ff;
+  --tc-toolbar-bg: #f3f3f3;
+  --tc-editor-bg: transparent;
+  --tc-button-bg: #ffffff;
+  --tc-button-bg-hover: #e0e0e0;
+  --tc-button-secondary-bg: #f2f2f2;
+  --tc-button-secondary-bg-hover: #f0f7ff;
+  --tc-dropdown-bg: #ffffff;
+  --tc-border: #dddddd;
+  --tc-code-bg: #f4f4f4;
+  --tc-overlay-bg: rgba(255, 255, 255, 0.85);
+  --tc-danger: #d20f0f;
+  color-scheme: light; /* native controls (select lists, color inputs, scrollbars) match the theme */
 }
 
-#editor-container .default-editor-canvas {
+@media (prefers-color-scheme: dark) {
+  :is(.textcrafter, .tc-toolbar):not([data-textcrafter-theme="light"]) {
+    --tc-text: #e6e6e6;
+    --tc-muted: #a0a0a0;
+    --tc-accent: #5b9bff;
+    --tc-active-bg: #213547;
+    --tc-toolbar-bg: #282628;
+    --tc-button-bg: #2d2d2d;
+    --tc-button-bg-hover: #383838;
+    --tc-button-secondary-bg: #323232;
+    --tc-button-secondary-bg-hover: #213547;
+    --tc-dropdown-bg: #383838;
+    --tc-border: #6f6e6f;
+    --tc-code-bg: #2d2d2d;
+    --tc-overlay-bg: rgba(20, 20, 20, 0.85);
+    color-scheme: dark;
+  }
+}
+
+/* Forced dark (theme="dark"), e.g. for apps that toggle dark mode with a class instead of the OS setting. */
+:is(.textcrafter, .tc-toolbar)[data-textcrafter-theme="dark"] {
+  --tc-text: #e6e6e6;
+  --tc-muted: #a0a0a0;
+  --tc-accent: #5b9bff;
+  --tc-active-bg: #213547;
+  --tc-toolbar-bg: #282628;
+  --tc-button-bg: #2d2d2d;
+  --tc-button-bg-hover: #383838;
+  --tc-button-secondary-bg: #323232;
+  --tc-button-secondary-bg-hover: #213547;
+  --tc-dropdown-bg: #383838;
+  --tc-border: #6f6e6f;
+  --tc-code-bg: #2d2d2d;
+  --tc-overlay-bg: rgba(20, 20, 20, 0.85);
+  color-scheme: dark;
+}
+
+/* ---------- Editor ---------- */
+
+/* No overflow here: it would clip the toolbar dropdowns (they overflow the editor box). */
+.textcrafter {
+  position: relative;
+  font-family: Arial, sans-serif;
+  text-align: start;
+  min-width: 0;
+  box-sizing: border-box;
+  background-color: var(--textcrafter-editor-bg, var(--tc-editor-bg));
+}
+
+/* Default frame; replaced by `editorClassName`. */
+.textcrafter.tc-frame {
   padding: 10px;
-  border: 1px solid #ddd;
+  border: 1px solid var(--textcrafter-border, var(--tc-border));
   border-radius: 5px;
 }
 
-#editor-container #content-area {
+.textcrafter .tc-content {
+  position: relative;
   min-height: 300px;
   padding-top: 10px;
   outline: none;
+  overflow-wrap: anywhere;
 }
 
-#editor-container #editor-drop-overlay.drop-overlay {
+/* Placeholder (`placeholder` prop). Color: --textcrafter-placeholder, else --textcrafter-muted. */
+.textcrafter .tc-content[data-empty="true"]::before {
+  content: attr(data-placeholder);
+  position: absolute;
+  color: var(--textcrafter-placeholder, var(--textcrafter-muted, var(--tc-muted)));
+  pointer-events: none;
+}
+
+.textcrafter .tc-drop-overlay {
   display: none;
   position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 10;
-  background: rgba(255, 255, 255, 0.85);
-  border: 2px dashed #2977ff;
-  color: #2977ff;
+  inset: 0;
+  z-index: 20;
+  background: var(--textcrafter-overlay-bg, var(--tc-overlay-bg));
+  border: 2px dashed var(--textcrafter-accent, var(--tc-accent));
+  border-radius: inherit;
+  color: var(--textcrafter-accent, var(--tc-accent));
   font-size: 24px;
   font-weight: 600;
+  text-align: center;
   justify-content: center;
   align-items: center;
   pointer-events: none;
 }
 
-#editor-container #content-area blockquote {
+.textcrafter .tc-drop-overlay.tc-drop-overlay-visible {
+  display: flex;
+}
+
+/*
+ * Content typography. Survives global CSS resets (e.g. Tailwind preflight sets headings to plain
+ * text and removes list bullets) yet stays easy to override: `.tc-content :where(h1)` has the
+ * specificity of a single class, so `.my-editor h1` in your CSS wins.
+ */
+.tc-content :where(h1, h2, h3, h4, h5, h6) {
+  font-weight: 700;
+  line-height: 1.25;
+  margin: 0.8em 0 0.4em;
+}
+.tc-content :where(h1) { font-size: 2em; }
+.tc-content :where(h2) { font-size: 1.5em; }
+.tc-content :where(h3) { font-size: 1.25em; }
+.tc-content :where(h4) { font-size: 1.1em; }
+.tc-content :where(p) { margin: 0 0 0.6em; }
+.tc-content :where(ul) { list-style: disc; padding-left: 1.5em; margin: 0.5em 0; }
+.tc-content :where(ol) { list-style: decimal; padding-left: 1.5em; margin: 0.5em 0; }
+.tc-content :where(b, strong) { font-weight: 700; }
+.tc-content :where(i, em) { font-style: italic; }
+.tc-content > :where(:first-child) { margin-top: 0; }
+
+/*
+ * Tables created by older versions carry an opaque light header colour inline. Replace it with the
+ * translucent equivalent (identical on white, readable on dark) in every theme.
+ */
+.tc-content th[style*="#f1f1f1"],
+.tc-content th[style*="241, 241, 241"] {
+  background-color: rgba(128, 128, 128, 0.12) !important;
+}
+
+.textcrafter .tc-content blockquote {
   margin: 1em 0;
   padding-left: 1em;
-  border-left: 3px solid #ccc;
-  color: #555;
+  border-left: 3px solid var(--textcrafter-border, var(--tc-border));
+  color: var(--textcrafter-muted, var(--tc-muted));
   font-style: italic;
 }
 
-#editor-container #content-area pre {
-  background: #f4f4f4;
+.textcrafter .tc-content pre {
+  background: var(--textcrafter-code-bg, var(--tc-code-bg));
   padding: 10px;
   border-radius: 4px;
   overflow-x: auto;
   font-family: monospace;
 }
 
-/* General Toolbar Styling */
-#toolbar.toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 10px;
-  line-height: normal;
-}
-
-#toolbar.default-toolbar-class {
-  color: black;
-  background-color: #f3f3f3;
-  border: 1px solid #ddd;
-  border-radius: 5px;
-}
-
-#toolbar .toolbar-group {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding-right: 8px;
-  border-right: 1px solid #ddd;
-}
-
-#toolbar .toolbar-group:last-child {
-  border-right: none;
-}
-
-#toolbar button,
-#toolbar select {
-  padding: 4px 8px;
-  height: 27px;
-  min-width: 30px;
-  font-size: 14px;
+.textcrafter .tc-content a {
+  color: var(--textcrafter-accent, var(--tc-accent));
+  text-decoration: underline;
   cursor: pointer;
-  outline: none;
-  border-radius: 4px;
-  color: currentColor;
-  border: 1px solid var(--textcrafter-border);
-  background-color: var(--textcrafter-button-bg);
-  transition: background-color 0.2s ease, border-color 0.2s ease;
 }
 
-#toolbar select>option {
-  background-color: var(--textcrafter-dropdown-bg);
+.textcrafter .tc-content table {
+  max-width: 100%;
 }
 
-#toolbar #image .image-insert-button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 27px;
-  min-width: 30px;
-  cursor: pointer;
-  outline: none;
-  border-radius: 4px;
-  color: currentColor;
-  border: 1px solid var(--textcrafter-border);
-  background-color: var(--textcrafter-button-bg);
-  transition: background-color 0.2s ease, border-color 0.2s ease;
-}
-
-#toolbar option {
-  font-size: 13px;
-}
-
-#toolbar #color-group .color-picker {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 12px;
-  min-width: 30px;
-  height: 25.24px;
-  overflow: hidden;
-  padding: 0 5px;
-  border-radius: 4px;
-  pointer-events: none;
-  border: 1px solid var(--textcrafter-border);
-  background-color: var(--textcrafter-button-bg);
-
-}
-
-#toolbar #color-group input[type="color"] {
-  padding: 0;
-  height: 7px;
-  width: 30px;
-  cursor: pointer;
+.textcrafter .tc-content hr {
   border: none;
-  color: currentColor;
-  background-color: transparent;
-  transition: background-color 0.2s ease, border-color 0.2s ease;
-  appearance: none;
-  pointer-events: auto;
-  -webkit-appearance: none;
-  -moz-appearance: none;
-
+  border-top: 1px solid var(--textcrafter-border, var(--tc-border));
+  margin: 12px 0;
 }
 
-/* Hide the actual color picker UI swatch (square/triangle) */
-#toolbar #color-group input[type="color"]::-webkit-color-swatch-wrapper {
-  padding: 0;
+/* Selection kept visible while typing a link URL (CSS Custom Highlight API; name is namespaced). */
+::highlight(textcrafter-pending-selection) {
+  background-color: rgba(41, 119, 255, 0.25);
 }
 
-#toolbar #color-group input[type="color"]::-webkit-color-swatch {
-  border: none;
-  border-radius: 0;
-}
+/* ---------- Images inside the content (`image-container` is saved in the HTML) ---------- */
 
-/* Firefox */
-.custom-color-swatch input[type="color"]::-moz-color-swatch {
-  border: none;
-  border-radius: 0;
-}
-
-#toolbar .button-icon {
-  width: 14px;
-  height: 14px;
-  fill: currentColor;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-}
-
-
-#toolbar button:hover,
-#toolbar select:hover,
-#toolbar #color-group .color-picker:hover,
-#toolbar #image .image-insert-button:hover {
-  background-color: var(--textcrafter-button-bg-hover);
-  border-color: #bbb;
-}
-
-#toolbar button.active {
-  font-weight: 700;
-  color: #2977ff;
-  background: #f0f7ff;
-}
-
-#toolbar select {
-  /* padding-right: 20px; */
-  -webkit-appearance: none;
-  -moz-appearance: none;
-  appearance: none;
-}
-
-#toolbar #table-group .table-container,
-#toolbar #symbol-group .symbol-container,
-#toolbar #image,
-#toolbar #link,
-#toolbar #alignment-group .alignment-container {
-  position: relative;
-}
-
-#toolbar .table-selector-container,
-#toolbar .symbol-selector-container,
-#toolbar .image-selector-container,
-#toolbar .link-selector-container,
-#toolbar .alignment-selector-container {
-  display: none;
-  position: absolute;
-  /* top: 28px; */
-  right: 0;
-}
-
-#toolbar #table-group .table-container:hover .table-selector-container,
-#toolbar #symbol-group .symbol-container:hover .symbol-selector-container,
-#toolbar #image:hover .image-selector-container,
-#toolbar #link:hover .link-selector-container,
-#toolbar #alignment-group .alignment-container:hover .alignment-selector-container {
-  display: block;
-  z-index: 10;
-}
-
-#toolbar #table-group .table-container:hover .table-selector-show,
-#toolbar #symbol-group .symbol-container:hover .symbol-selector-show,
-#toolbar #image:hover .image-selector-show,
-#toolbar #link:hover .link-selector-show,
-#toolbar #alignment-group .alignment-container:hover .alignment-selector-show {
-  /* margin-top: 5px; */
-  display: flex;
-
-  /* border-bottom-left-radius: 5px;
-    border-bottom-right-radius: 5px; */
-  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
-  border: 1px solid var(--textcrafter-border);
-  background-color: var(--textcrafter-dropdown-bg);
-}
-
-#toolbar #image:hover .image-option-button,
-#toolbar #alignment-group .alignment-container:hover .alignment-option-button {
-  padding: 10px;
-  /* min-width: 50px; */
-  display: flex;
-  gap: 6px;
-}
-
-#toolbar #link:hover .link-insert-option {
-  padding: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-
-#toolbar #link:hover .link-insert-option .link-selected-text {
-  padding: 5px;
-  font-size: 12px;
-  background-color: rgba(95, 143, 225, 0.1);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-#toolbar #link:hover .link-insert-option .link-selected-text .link-unselect-button {
-  all: unset;
-  cursor: pointer;
-  color: #555;
-  font-size: 14px;
-}
-
-#toolbar #link:hover .link-insert-option .link-selected-text .link-unselect-button:hover {
-  color: #f90909;
-}
-
-#toolbar #image .image-option-button .image-insert-url,
-#toolbar #link .link-insert-url {
-  display: flex;
-  border: 1px solid var(--textcrafter-border);
-  height: 27px;
-  border-radius: 5px;
-  overflow: hidden;
-}
-
-#toolbar #image .image-option-button .image-insert-url input[type="url"],
-#toolbar #link .link-insert-option input[type="url"] {
-  outline: none;
-  border: none;
-  cursor: text;
-  padding: 4px 5px;
-  /* background-color: #ffffff; */
-}
-
-#toolbar #image .image-option-button .image-insert-url:focus-within,
-#toolbar #link .link-insert-url:focus-within {
-  border-color: #88d1ee;
-}
-
-#toolbar #image .image-option-button .image-insert-url .image-insert-url-button,
-#toolbar #link .link-insert-url .link-insert-url-button {
-  all: unset;
-  padding: 0px 8px;
-  font-size: 14px;
-  cursor: pointer;
-  outline: none;
-  border-radius: 4px;
-  color: currentColor;
-  background-color: var(--textcrafter-button-secondary-bg);
-  transition: background-color 0.2s ease, border-color 0.2s ease;
-}
-
-#toolbar #image .image-option-button .image-insert-url .image-insert-url-button:hover,
-#toolbar #link .link-insert-url .link-insert-url-button:hover {
-  color: #2977ff;
-  background: var(--textcrafter-button-secondary-bg-hover);
-}
-
-
-
-#toolbar .image-option-button input[type="file"] {
-  display: none;
-}
-
-#toolbar #table-group .table-container:hover .table-option-button {
-  margin-top: 10px;
-  padding: 10px;
-  min-width: 130px;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-#toolbar #symbol-group .symbol-container:hover .symbol-option-button {
-  padding: 10px;
-  min-width: 130px;
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
-
-}
-
-#toolbar .table-selector {
-  display: inline-block;
-  padding: 10px;
-  background-color: var(--textcrafter-dropdown-bg);
-  position: relative;
-}
-
-#toolbar .table-selector-row {
-  display: flex;
-}
-
-#toolbar .table-selector-cell {
-  width: 20px;
-  height: 20px;
-  border: 1px solid #ddd;
-  cursor: pointer;
-}
-
-#toolbar .table-selector-cell.highlighted {
-  background-color: #d0e8ff;
-}
-
-#toolbar .table-selector-label {
-  margin-top: 5px;
-  text-align: center;
-  font-size: 14px;
-}
-
-
-/* Styles for image container and remove button */
-#editor-container #content-area .image-container {
+.textcrafter .tc-content .image-container {
   position: relative;
   display: inline-block;
+  max-width: 100%;
   margin: 5px;
-
+  vertical-align: bottom;
   user-select: none;
   -webkit-user-select: none;
-  -moz-user-select: none;
-  -ms-user-select: none;
 }
 
-#editor-container #content-area .image-container img {
+.textcrafter .tc-content .image-container img {
+  display: block;
   max-width: 100%;
   height: auto;
-
-  display: block;
-  cursor: move;
   user-select: none;
   -webkit-user-select: none;
-  -moz-user-select: none;
-  -ms-user-select: none;
 }
 
-/* Remove button (top-right) */
-#editor-container.editor-canvas-editable .image-container::after {
+/* "remove" badge (top-right). Hit area is mirrored in Editor.tsx (DELETE_ZONE). */
+.textcrafter.tc-editable .tc-content .image-container::after {
   content: "remove";
   position: absolute;
   top: 6px;
   right: 6px;
   width: 50px;
   padding: 3px 0;
-
-  background-color: rgb(210, 15, 15);
-  color: #f2f2f2;
-  font-size: 12px;
-  border-radius: 2px;
   display: none;
   align-items: center;
   justify-content: center;
+  background-color: var(--textcrafter-danger, var(--tc-danger));
+  color: #ffffff;
+  font-size: 12px;
+  border-radius: 2px;
   cursor: pointer;
-}
-
-#editor-container.editor-canvas-editable .image-container:hover::after {
-  display: flex;
   box-shadow: 0 0 5px rgba(0, 0, 0, 0.5);
 }
 
-/* Selection outline */
-#editor-container #content-area .image-container.selected {
-  outline: 2px solid #2977ff;
+.textcrafter.tc-editable .tc-content .image-container:hover::after,
+.textcrafter.tc-editable .tc-content .image-container.tc-selected::after {
+  display: flex;
+}
+
+.textcrafter .tc-content .image-container.tc-selected {
+  outline: 2px solid var(--textcrafter-accent, var(--tc-accent));
   outline-offset: 2px;
+  touch-action: none; /* allow resizing with touch without scrolling the page */
 }
 
-#editor-container #content-area .image-container.selected img {
-  pointer-events: auto;
-}
-
-/* Resize handle (bottom-right) */
-#editor-container.editor-canvas-editable .image-container.selected::before {
-  content: '';
+/* Resize handle (bottom-right). Hit area is mirrored in Editor.tsx (RESIZE_ZONE). */
+.textcrafter.tc-editable .tc-content .image-container.tc-selected::before {
+  content: "";
   position: absolute;
   bottom: -6px;
   right: -6px;
+  z-index: 5;
   width: 20px;
   height: 20px;
-  background-color: #3085df;
-  cursor: se-resize;
+  background-color: var(--textcrafter-accent, var(--tc-accent));
   border-radius: 2px;
-  z-index: 50;
-  transition: background-color 0.2s ease;
+  cursor: se-resize;
 }
 
-#editor-container.editor-canvas-editable .image-container.selected::before:hover {
-  background: #1e5fa8;
-  box-shadow: 0 0 4px rgba(0, 0, 0, 0.3);
+/* ---------- Toolbar ---------- */
+
+.tc-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  line-height: normal;
+  box-sizing: border-box;
 }
 
-#editor-container #content-area a {
-  color: #2977ff;
-  text-decoration: underline;
+/* Default frame; replaced by `toolbarClassName`. */
+.tc-toolbar.tc-toolbar-frame {
+  color: var(--textcrafter-text, var(--tc-text));
+  background-color: var(--textcrafter-toolbar-bg, var(--tc-toolbar-bg));
+  border: 1px solid var(--textcrafter-border, var(--tc-border));
+  border-radius: 5px;
+}
+
+.tc-toolbar.tc-toolbar-disabled {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.tc-toolbar .tc-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding-right: 8px;
+  border-right: 1px solid var(--textcrafter-border, var(--tc-border));
+}
+
+.tc-toolbar .tc-group:last-child {
+  border-right: none;
+  padding-right: 0;
+}
+
+.tc-toolbar button,
+.tc-toolbar select,
+.tc-toolbar .tc-file-button {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 4px 8px;
+  height: 27px;
+  min-width: 30px;
+  font-size: 14px;
+  font-family: inherit;
+  line-height: normal;
   cursor: pointer;
+  border-radius: 4px;
+  color: currentColor;
+  border: 1px solid var(--textcrafter-border, var(--tc-border));
+  background-color: var(--textcrafter-button-bg, var(--tc-button-bg));
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
+/* Native arrow removed for consistent styling; a currentColor chevron (works in dark mode) replaces it. */
+.tc-toolbar select {
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
+  max-width: 140px;
+  padding-right: 22px;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: right 11px center, right 7px center;
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+}
+
+.tc-toolbar select > option {
+  font-size: 13px;
+  background-color: var(--textcrafter-dropdown-bg, var(--tc-dropdown-bg));
+}
+
+.tc-toolbar button:focus-visible,
+.tc-toolbar select:focus-visible,
+.tc-toolbar .tc-color-picker:focus-within {
+  outline: 2px solid var(--textcrafter-accent, var(--tc-accent));
+  outline-offset: 1px;
+}
+
+.tc-toolbar button:hover,
+.tc-toolbar select:hover,
+.tc-toolbar .tc-color-picker:hover,
+.tc-toolbar .tc-file-button:hover {
+  background-color: var(--textcrafter-button-bg-hover, var(--tc-button-bg-hover));
+}
+
+/* No font-weight change here: it would widen buttons and shift the toolbar (and open panels). */
+.tc-toolbar button.tc-active {
+  color: var(--textcrafter-accent, var(--tc-accent));
+  border-color: var(--textcrafter-accent, var(--tc-accent));
+  background-color: var(--textcrafter-active-bg, var(--tc-active-bg));
+}
+
+.tc-toolbar button:disabled,
+.tc-toolbar select:disabled {
+  cursor: not-allowed;
+}
+
+.tc-toolbar .tc-icon {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+  display: block;
+  flex-shrink: 0;
+}
+
+/* Color pickers: a letter with a color strip underneath. The whole label opens the picker. */
+.tc-toolbar .tc-color-picker {
+  box-sizing: border-box;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-width: 30px;
+  height: 27px;
+  padding: 0 5px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 12px;
+  overflow: hidden;
+  cursor: pointer;
+  border-radius: 4px;
+  border: 1px solid var(--textcrafter-border, var(--tc-border));
+  background-color: var(--textcrafter-button-bg, var(--tc-button-bg));
+}
+
+.tc-toolbar .tc-color-picker input[type="color"] {
+  padding: 0;
+  height: 7px;
+  width: 22px;
+  cursor: pointer;
+  border: none;
+  background-color: transparent;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
+}
+
+.tc-toolbar .tc-color-picker input[type="color"]::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.tc-toolbar .tc-color-picker input[type="color"]::-webkit-color-swatch {
+  border: none;
+  border-radius: 0;
+}
+
+.tc-toolbar .tc-color-picker input[type="color"]::-moz-color-swatch {
+  border: none;
+  border-radius: 0;
+}
+
+/* ---------- Dropdowns (click to open; repositioned by JS to stay inside the viewport) ---------- */
+
+.tc-toolbar .tc-dropdown {
+  position: relative;
+  display: inline-flex;
+}
+
+.tc-toolbar .tc-dropdown-panel {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 1000;
+  box-sizing: border-box;
+  max-width: calc(100vw - 16px);
+  padding: 10px;
+  overflow-x: auto;
+  color: inherit;
+  border: 1px solid var(--textcrafter-border, var(--tc-border));
+  border-radius: 6px;
+  background-color: var(--textcrafter-dropdown-bg, var(--tc-dropdown-bg));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+}
+
+.tc-toolbar .tc-align-options,
+.tc-toolbar .tc-image-panel {
+  display: flex;
+  gap: 6px;
+}
+
+.tc-toolbar .tc-symbols {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(36px, 1fr));
+  gap: 6px;
+}
+
+/* Table */
+.tc-toolbar .tc-table-panel {
+  display: flex;
+  gap: 10px;
+}
+
+.tc-toolbar .tc-grid {
+  display: inline-block;
+}
+
+.tc-toolbar .tc-grid-row {
+  display: flex;
+}
+
+.tc-toolbar .tc-grid-cell {
+  width: 20px;
+  height: 20px;
+  box-sizing: border-box;
+  border: 1px solid var(--textcrafter-border, var(--tc-border));
+  cursor: pointer;
+}
+
+.tc-toolbar .tc-grid-cell.tc-grid-cell-on {
+  background-color: rgba(41, 119, 255, 0.25);
+}
+
+.tc-toolbar .tc-grid-label {
+  margin-top: 5px;
+  text-align: center;
+  font-size: 14px;
+}
+
+.tc-toolbar .tc-table-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 130px;
+}
+
+.tc-toolbar .tc-table-actions button {
+  justify-content: flex-start;
+  white-space: nowrap;
+}
+
+/* Link + image URL forms */
+.tc-toolbar .tc-link-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 260px;
+  max-width: 100%;
+}
+
+.tc-toolbar .tc-link-selection {
+  padding: 5px;
+  font-size: 12px;
+  background-color: rgba(95, 143, 225, 0.1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tc-toolbar .tc-url-field {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  height: 27px;
+  border: 1px solid var(--textcrafter-border, var(--tc-border));
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.tc-toolbar .tc-url-field:focus-within {
+  border-color: var(--textcrafter-accent, var(--tc-accent));
+}
+
+.tc-toolbar .tc-url-field input[type="url"] {
+  flex: 1;
+  min-width: 0;
+  width: 200px;
+  margin: 0;
+  padding: 4px 6px;
+  font: inherit;
+  font-size: 13px;
+  color: inherit;
+  background: transparent;
+  outline: none;
+  border: none;
+  cursor: text;
+}
+
+.tc-toolbar .tc-url-field .tc-url-submit {
+  height: 100%;
+  border: none;
+  border-radius: 0;
+  background-color: var(--textcrafter-button-secondary-bg, var(--tc-button-secondary-bg));
+}
+
+.tc-toolbar .tc-url-field .tc-url-submit:hover {
+  color: var(--textcrafter-accent, var(--tc-accent));
+  background-color: var(--textcrafter-button-secondary-bg-hover, var(--tc-button-secondary-bg-hover));
+}
+
+.tc-toolbar .tc-image-panel input[type="file"] {
+  display: none;
+}
+
+/* ---------- Responsive ---------- */
+
+@media (max-width: 480px) {
+  .tc-toolbar {
+    gap: 4px;
+    padding: 6px;
+  }
+
+  .tc-toolbar .tc-group {
+    padding-right: 0;
+    border-right: none;
+  }
+
+  .tc-toolbar .tc-table-panel {
+    flex-direction: column;
+  }
+
+  .tc-toolbar .tc-table-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    min-width: 0;
+  }
+
+  /* Two narrow columns: let labels wrap instead of overflowing the panel. */
+  .tc-toolbar .tc-table-actions button {
+    white-space: normal;
+    height: auto;
+    min-height: 36px;
+    line-height: 1.2;
+    text-align: left;
+  }
+}
+
+/* Bigger touch targets on touch screens. */
+@media (pointer: coarse) {
+  .tc-toolbar button,
+  .tc-toolbar select,
+  .tc-toolbar .tc-color-picker,
+  .tc-toolbar .tc-file-button {
+    height: 36px;
+    min-width: 36px;
+  }
+
+  .tc-toolbar .tc-grid-cell {
+    width: 26px;
+    height: 26px;
+  }
+
+  .tc-toolbar .tc-url-field {
+    height: 36px;
+  }
 }

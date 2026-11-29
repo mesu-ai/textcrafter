@@ -1,813 +1,670 @@
-//src/components/Toolbar.tsx
-
-import React, { FC, memo, useCallback, useEffect, useState } from 'react';
-import '../styles/editor.css';
-import AlignLeftIcon from '../assets/icons/AlignLeftIcon';
-import AlignCenterIcon from '../assets/icons/AlignCenterIcon';
-import AlignRightIcon from '../assets/icons/AlignRightIcon';
-import AlignJustifyIcon from '../assets/icons/AlignJustifyIcon';
-import ListBulletIcon from '../assets/icons/ListBulletIcon';
-import ListNumberIcon from '../assets/icons/ListNumberIcon';
-import LinkAddIcon from '../assets/icons/LinkAddIcon';
-import LinkRemoveIcon from '../assets/icons/LinkRemoveIcon';
-import InsertImageIcon from '../assets/icons/InsertImageIcon';
-import UndoIcon from '../assets/icons/UndoIcon';
-import RedoIcon from '../assets/icons/RedoIcon';
-import TableIcon from '../assets/icons/TableIcon';
-import ClearFormatIcon from '../assets/icons/ClearFormatIcon';
-import { addColumn, addRow, removeColumn, removeRow } from '../utils/commands';
-import { customTable, tableCell, tableHeaderCell } from '../utils/constant';
-import FolderIcon from '../assets/icons/FolderIcon';
-import AttachIcon from '../assets/icons/AttachIcon';
-import { getActiveRange } from '../utils/getActiveRange';
-import { debounce } from '../utils/debounce';
+import React, { CSSProperties, FC, KeyboardEvent, MouseEvent, ReactNode, memo, useCallback, useEffect, useRef, useState } from "react";
+import "../styles/editor.css";
+import AlignLeftIcon from "../assets/icons/AlignLeftIcon";
+import AlignCenterIcon from "../assets/icons/AlignCenterIcon";
+import AlignRightIcon from "../assets/icons/AlignRightIcon";
+import AlignJustifyIcon from "../assets/icons/AlignJustifyIcon";
+import ListBulletIcon from "../assets/icons/ListBulletIcon";
+import ListNumberIcon from "../assets/icons/ListNumberIcon";
+import LinkAddIcon from "../assets/icons/LinkAddIcon";
+import LinkRemoveIcon from "../assets/icons/LinkRemoveIcon";
+import InsertImageIcon from "../assets/icons/InsertImageIcon";
+import UndoIcon from "../assets/icons/UndoIcon";
+import RedoIcon from "../assets/icons/RedoIcon";
+import TableIcon from "../assets/icons/TableIcon";
+import ClearFormatIcon from "../assets/icons/ClearFormatIcon";
+import FolderIcon from "../assets/icons/FolderIcon";
+import AttachIcon from "../assets/icons/AttachIcon";
+import Dropdown from "./Dropdown";
+import { createTableHTML } from "../utils/table";
+import { getActiveRange, getSelectionRangeIn, toElement } from "../utils/selection";
+import { debounce } from "../utils/debounce";
+import { useIsomorphicLayoutEffect } from "../utils/useIsomorphicLayoutEffect";
 
 export interface ToolbarProps {
   toolbarClassName?: string;
   onCommand: (command: string, value?: string) => void;
   onInsertImageFromDevice?: (file: File) => void;
   onInsertImageFromURL?: (url: string) => void;
+  /**
+   * The editable element this toolbar controls. Scopes active-format detection so several
+   * editors on one page don't affect each other. `Editor` passes this automatically.
+   */
+  editorRef?: { readonly current: HTMLElement | null };
+  /** Disables every control (used when the editor is read-only). */
+  disabled?: boolean;
+  /** "system" (default) follows the OS; "light"/"dark" force a theme. `Editor` passes its own `theme`. */
+  theme?: EditorTheme;
 }
 
-interface TableSelectorProps {
-  onTableCreate: (rows: number, cols: number) => void;
+export type EditorTheme = "system" | "light" | "dark";
+
+type Run = (command: string, value?: string) => void;
+type ActiveFormats = Record<string, boolean | string>;
+
+const FONT_FAMILIES = [
+  ["Arial", "Arial"],
+  ["Courier New", "Courier New"],
+  ["Georgia", "Georgia"],
+  ["Tahoma", "Tahoma"],
+  ["Times New Roman", "T New Roman"],
+  ["Verdana", "Verdana"],
+] as const;
+
+const FONT_SIZES = [
+  ["1", "Tiny"],
+  ["2", "Small"],
+  ["3", "Regular"],
+  ["4", "Medium"],
+  ["5", "Large"],
+  ["6", "E.Large"],
+  ["7", "Huge"],
+] as const;
+
+const BLOCK_FORMATS = [
+  ["p", "Normal Text"],
+  ["h1", "Heading 1"],
+  ["h2", "Heading 2"],
+  ["h3", "Heading 3"],
+  ["blockquote", "Blockquote"],
+  ["pre", "Code Block"],
+] as const;
+
+const SYMBOLS = ["©", "€", "™", "❝", "❞", "✓", "😊", "👍", "🎉"];
+
+const TABLE_ACTIONS = [
+  ["addRow", "Add Row"],
+  ["removeRow", "Remove Row"],
+  ["addColumn", "Add Column"],
+  ["removeColumn", "Remove Column"],
+  ["deleteTable", "Delete Table"],
+] as const;
+
+// Hoisted so memoized children receive the same element/object on every render.
+const ICONS = {
+  alignLeft: <AlignLeftIcon className="tc-icon" />,
+  alignCenter: <AlignCenterIcon className="tc-icon" />,
+  alignRight: <AlignRightIcon className="tc-icon" />,
+  alignJustify: <AlignJustifyIcon className="tc-icon" />,
+  bullet: <ListBulletIcon className="tc-icon" />,
+  number: <ListNumberIcon className="tc-icon" />,
+  link: <LinkAddIcon className="tc-icon" />,
+  unlink: <LinkRemoveIcon className="tc-icon" />,
+  image: <InsertImageIcon className="tc-icon" />,
+  undo: <UndoIcon className="tc-icon" />,
+  redo: <RedoIcon className="tc-icon" />,
+  table: <TableIcon className="tc-icon" />,
+  clear: <ClearFormatIcon className="tc-icon" />,
+  folder: <FolderIcon className="tc-icon" />,
+  attach: <AttachIcon className="tc-icon" />,
+};
+
+const ALIGNMENTS = [
+  ["justifyLeft", "Align left", ICONS.alignLeft],
+  ["justifyCenter", "Align center", ICONS.alignCenter],
+  ["justifyRight", "Align right", ICONS.alignRight],
+  ["justifyFull", "Justify", ICONS.alignJustify],
+] as const;
+
+const STYLES: Record<string, CSSProperties> = {
+  bold: { fontWeight: 700 },
+  italic: { fontStyle: "italic" },
+  underline: { textDecoration: "underline" },
+  strike: { textDecoration: "line-through" },
+};
+
+const TABLE_GRID_SIZE = 8;
+const PENDING_HIGHLIGHT = "textcrafter-pending-selection";
+
+/** Keep the selection visible while focus is in the link input (CSS Custom Highlight API, no DOM mutation). */
+const setPendingHighlight = (range: Range | null) => {
+  const w = window as unknown as {
+    CSS?: { highlights?: Map<string, unknown> };
+    Highlight?: new (range: Range) => unknown;
+  };
+  const highlights = w.CSS?.highlights;
+  if (!highlights || typeof w.Highlight !== "function") return;
+  if (range && !range.collapsed) highlights.set(PENDING_HIGHLIGHT, new w.Highlight(range.cloneRange()));
+  else highlights.delete(PENDING_HIGHLIGHT);
+};
+
+const clearPendingHighlight = () => setPendingHighlight(null);
+
+const sameFormats = (a: ActiveFormats, b: ActiveFormats) => {
+  const keys = Object.keys(b);
+  return keys.length === Object.keys(a).length && keys.every((key) => a[key] === b[key]);
+};
+
+const onEnter = (action: () => void) => (event: KeyboardEvent<HTMLInputElement>) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    action();
+  }
+};
+
+// ---------------------------------------------------------------------------
+// Small memoized building blocks. Each only re-renders when its own props change.
+// ---------------------------------------------------------------------------
+
+interface ToolButtonProps {
+  command: string;
+  label: string;
+  onRun: Run;
+  active?: boolean;
+  /** Toggle buttons expose aria-pressed. */
+  toggle?: boolean;
+  disabled?: boolean;
+  style?: CSSProperties;
+  children: ReactNode;
 }
 
-const TableSelector: FC<TableSelectorProps> = ({ onTableCreate }) => {
-  const [hoveredRow, setHoveredRow] = useState(0);
-  const [hoveredCol, setHoveredCol] = useState(0);
+const ToolButton = memo(function ToolButton({ command, label, onRun, active, toggle, disabled, style, children }: ToolButtonProps) {
+  return (
+    <button
+      type="button"
+      onClick={() => onRun(command)}
+      className={active ? "tc-active" : undefined}
+      aria-pressed={toggle ? !!active : undefined}
+      aria-label={label}
+      title={label}
+      style={style}
+      disabled={disabled}
+    >
+      {children}
+    </button>
+  );
+});
+ToolButton.displayName = "TextCrafterToolButton";
 
-  const handleSellHover = (row: number, col: number) => {
-    setHoveredRow(row);
-    setHoveredCol(col);
-  };
+interface SelectProps {
+  label: string;
+  placeholder: string;
+  command: string;
+  options: ReadonlyArray<readonly [string, string]>;
+  onRun: Run;
+  disabled?: boolean;
+}
 
-  const handleCellClick = () => {
-    onTableCreate(hoveredRow + 1, hoveredCol + 1);
-  };
+/** Action select: applies the choice, then snaps back to the placeholder so the same value can be re-applied. */
+const ActionSelect = memo(function ActionSelect({ label, placeholder, command, options, onRun, disabled }: SelectProps) {
+  return (
+    <select value="" aria-label={label} title={label} disabled={disabled} onChange={(e) => e.target.value && onRun(command, e.target.value)}>
+      <option value="">{placeholder}</option>
+      {options.map(([value, text]) => (
+        <option key={value} value={value}>
+          {text}
+        </option>
+      ))}
+    </select>
+  );
+});
+ActionSelect.displayName = "TextCrafterActionSelect";
+
+const BlockSelect = memo(function BlockSelect({ value, onRun, disabled }: { value: string; onRun: Run; disabled?: boolean }) {
+  return (
+    <select value={value} aria-label="Block style" title="Block style" disabled={disabled} onChange={(e) => onRun("formatBlock", e.target.value)}>
+      {BLOCK_FORMATS.map(([format, text]) => (
+        <option key={format} value={format}>
+          {text}
+        </option>
+      ))}
+    </select>
+  );
+});
+BlockSelect.displayName = "TextCrafterBlockSelect";
+
+interface ColorPickerProps {
+  letter: string;
+  label: string;
+  command: string;
+  initialColor: string;
+  onRun: Run;
+  disabled?: boolean;
+}
+
+/**
+ * Local state, so dragging inside the native picker re-renders only this control.
+ * The command is applied on the native `change` event (picker closed): one pick = one undo step.
+ */
+const ColorPicker = memo(function ColorPicker({ letter, label, command, initialColor, onRun, disabled }: ColorPickerProps) {
+  const [color, setColor] = useState(initialColor);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    const onChange = () => onRun(command, input.value);
+    input.addEventListener("change", onChange);
+    return () => input.removeEventListener("change", onChange);
+  }, [command, onRun]);
 
   return (
-    <div className='table-selector'>
-      {[...new Array(8)].map((_, row) => (
-        <div
-          key={`row-${row}`}
-          className='table-selector-row'
-        >
-          {[...new Array(8)].map((_, col) => (
+    <label className="tc-color-picker" title={label}>
+      <span aria-hidden="true">{letter}</span>
+      <input ref={inputRef} type="color" aria-label={label} value={color} disabled={disabled} onChange={(e) => setColor(e.target.value)} />
+    </label>
+  );
+});
+ColorPicker.displayName = "TextCrafterColorPicker";
+
+const TableSelector: FC<{ onTableCreate: (rows: number, cols: number) => void }> = ({ onTableCreate }) => {
+  const [hovered, setHovered] = useState({ row: 0, col: 0 });
+
+  return (
+    <div className="tc-grid">
+      {Array.from({ length: TABLE_GRID_SIZE }, (_, row) => (
+        <div key={row} className="tc-grid-row">
+          {Array.from({ length: TABLE_GRID_SIZE }, (_, col) => (
             <div
-              key={`col-${col}`}
-              className={`table-selector-cell ${
-                row <= hoveredRow && col <= hoveredCol ? 'highlighted' : ''
-              }`}
-              onMouseEnter={() => handleSellHover(row, col)}
-              onClick={handleCellClick}
+              key={col}
+              role="button"
+              aria-label={`Insert ${row + 1} by ${col + 1} table`}
+              className={`tc-grid-cell${row <= hovered.row && col <= hovered.col ? " tc-grid-cell-on" : ""}`}
+              onMouseEnter={() => setHovered((prev) => (prev.row === row && prev.col === col ? prev : { row, col }))}
+              // Use the clicked cell itself, so tapping works on touch devices that have no hover.
+              onClick={() => onTableCreate(row + 1, col + 1)}
             />
           ))}
         </div>
       ))}
-
-      <div className='table-selector-label'>
-        {hoveredRow + 1} x {hoveredCol + 1}
+      <div className="tc-grid-label">
+        {hovered.row + 1} x {hovered.col + 1}
       </div>
     </div>
   );
 };
+TableSelector.displayName = "TextCrafterTableSelector";
+
+/** Owns the URL input state: typing re-renders only this panel. */
+const LinkPanel: FC<{ selectedText: string; initialURL: string; onSubmit: (url: string) => void }> = ({ selectedText, initialURL, onSubmit }) => {
+  const [url, setURL] = useState(initialURL);
+  const submit = () => {
+    if (url.trim()) onSubmit(url.trim());
+  };
+
+  return (
+    <div className="tc-link-panel">
+      {selectedText && (
+        <div className="tc-link-selection">Linking: {selectedText.length > 20 ? `${selectedText.substring(0, 20)}...` : selectedText}</div>
+      )}
+      <div className="tc-url-field">
+        <input
+          type="url"
+          placeholder="https://example.com"
+          aria-label="Link URL"
+          value={url}
+          data-autofocus
+          onChange={(e) => setURL(e.target.value)}
+          onKeyDown={onEnter(submit)}
+        />
+        <button type="button" className="tc-url-submit" aria-label="Apply link" title="Apply link" onClick={submit}>
+          {ICONS.attach}
+        </button>
+      </div>
+    </div>
+  );
+};
+LinkPanel.displayName = "TextCrafterLinkPanel";
+
+/** Owns the image URL input state: typing re-renders only this panel. */
+const ImagePanel: FC<{ onFile: (file: File) => void; onURL: (url: string) => void }> = ({ onFile, onURL }) => {
+  const [url, setURL] = useState("");
+  const submit = () => {
+    if (url.trim()) onURL(url.trim());
+  };
+
+  return (
+    <div className="tc-image-panel">
+      {/* The input is nested in its label, so no shared id is needed (ids broke multiple editors). */}
+      <label className="tc-file-button" title="Browse files">
+        {ICONS.folder}
+        <input
+          accept="image/*"
+          type="file"
+          aria-label="Upload image"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) onFile(file);
+            e.target.value = "";
+          }}
+        />
+      </label>
+      <div className="tc-url-field">
+        <input type="url" placeholder="Image URL" aria-label="Image URL" value={url} onChange={(e) => setURL(e.target.value)} onKeyDown={onEnter(submit)} />
+        <button type="button" className="tc-url-submit" aria-label="Insert image from URL" title="Insert image from URL" onClick={submit}>
+          {ICONS.attach}
+        </button>
+      </div>
+    </div>
+  );
+};
+ImagePanel.displayName = "TextCrafterImagePanel";
+
+// ---------------------------------------------------------------------------
 
 const Toolbar: FC<ToolbarProps> = ({
   onCommand,
   toolbarClassName,
   onInsertImageFromDevice,
   onInsertImageFromURL,
+  editorRef,
+  disabled = false,
+  theme = "system",
 }) => {
-  const [activeFormats, setActiveFormats] = useState<{
-    [key: string]: boolean;
-  }>({});
-  const [imageURL, setImageURL] = useState<string>('');
-  const [insertURL, setInsertURL] = useState<string>('');
-  const [savedSelection, setSavedSelection] = useState<Range | null>(null);
-  const [selectedText, setSelectedText] = useState<string>('');
+  const [activeFormats, setActiveFormats] = useState<ActiveFormats>({});
+  /** Filled when the link panel opens; read once by LinkPanel on mount (a ref, so opening doesn't re-render the toolbar). */
+  const linkContextRef = useRef({ selectedText: "", initialURL: "" });
 
-  const isSelectAlign =
-    activeFormats.justifyLeft ||
-    activeFormats.justifyCenter ||
-    activeFormats.justifyRight ||
-    activeFormats.justifyFull;
+  // Latest props, so every callback below can stay referentially stable.
+  const latest = useRef({ onCommand, onInsertImageFromDevice, onInsertImageFromURL, disabled });
+  useIsomorphicLayoutEffect(() => {
+    latest.current = { onCommand, onInsertImageFromDevice, onInsertImageFromURL, disabled };
+  });
 
-  const saveSelection = () => {
-    const selection = window.getSelection();
-    if (selection && selection.rangeCount > 0) {
-      const range = selection.getRangeAt(0).cloneRange();
-      setSavedSelection(range);
-
-      // Also save the selected text for display
-      setSelectedText(selection.toString());
-
-      // Apply highlight to the selected text temporarily
-      if (!document.getElementById('temp-selection-highlight')) {
-        // Create a temporary style element
-        const style = document.createElement('style');
-        style.id = 'temp-selection-highlight';
-        style.innerHTML = `
-          .temp-selection-highlight {
-            background-color: rgba(41, 119, 255, 0.2);
-            border-radius: 2px;
-          }
-        `;
-        document.head.appendChild(style);
-      }
-
-      // Create a temporary span to highlight the selection
-      const span = document.createElement('span');
-      span.className = 'temp-selection-highlight';
-      span.id = 'current-selection-highlight';
-
-      // Store the current selection contents in the span
-      // First, remove any existing highlights
-      const existingHighlight = document.getElementById(
-        'current-selection-highlight'
-      );
-      if (existingHighlight) {
-        const parent = existingHighlight.parentNode;
-        while (existingHighlight.firstChild) {
-          parent?.insertBefore(existingHighlight.firstChild, existingHighlight);
-        }
-        parent?.removeChild(existingHighlight);
-      }
-
-      try {
-        range.surroundContents(span);
-      } catch (e) {
-        console.warn(
-          'Could not highlight complex selection (likely spans multiple elements)',
-          e
-        );
-      }
-    }
-  };
-
-  // Enhanced restoreSelection function
-  const restoreSelection = () => {
-    if (savedSelection) {
-      const selection = window.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(savedSelection.cloneRange());
-
-      // Remove the temporary highlight
-      setTimeout(() => {
-        const highlight = document.getElementById(
-          'current-selection-highlight'
-        );
-        if (highlight) {
-          const parent = highlight.parentNode;
-          while (highlight.firstChild) {
-            parent?.insertBefore(highlight.firstChild, highlight);
-          }
-          parent?.removeChild(highlight);
-        }
-      }, 0);
-
-      return true;
-    }
-    return false;
-  };
-
-  // Function to clear selection highlight and state
-  const clearSelection = () => {
-    setSavedSelection(null);
-    setSelectedText('');
-
-    // Remove the temporary highlight
-    const highlight = document.getElementById('current-selection-highlight');
-    if (highlight) {
-      const parent = highlight.parentNode;
-      while (highlight.firstChild) {
-        parent?.insertBefore(highlight.firstChild, highlight);
-      }
-      parent?.removeChild(highlight);
-    }
-  };
-
-  const createTableHTML = (rows: number, cols: number) => {
-    let tableHTML = `<div style="overflow-x: auto; max-width: 100%;"><table id="editor-custom-table" style="${customTable}"><thead><tr>`;
-
-    for (let j = 0; j < cols; j++) {
-      tableHTML += `<th style="${tableHeaderCell}">Header ${j + 1}</th>`;
-    }
-
-    tableHTML += `</tr></thead><tbody>`;
-
-    for (let i = 0; i < rows - 1; i++) {
-      tableHTML += '<tr>';
-      for (let j = 0; j < cols; j++) {
-        tableHTML += `<td style="${tableCell}">Cell ${i + 1}-${j + 1}</td>`;
-      }
-      tableHTML += '</tr>';
-    }
-
-    tableHTML += `</tbody></table></div>`;
-
-    return tableHTML;
-  };
-
-  const handleTableCreate = (rows: number, cols: number) => {
-    onCommand('insertHTML', createTableHTML(rows, cols));
-  };
-
-  const detectFormatting = useCallback(() => {
-    const range = getActiveRange();
-    if (!range) return;
-
-    let node = range.startContainer as HTMLElement;
-
-    // If the node is a text node, get its parent element
-    if (node.nodeType === Node.TEXT_NODE) {
-      node = node.parentElement!;
-    }
-
-    //Check if selection is within the editor
-    const editorElement = document.getElementById('content-area');
-    if (!editorElement || !editorElement.contains(node)) {
-      return;
-    }
-
-    // Initialize the new active formats object
-    const newActiveFormat: { [key: string]: boolean } = {};
-
-    // Helper function to check if an ancestor node matches a tag name
-    const hasAncestor = (node: Node | null, tagName: string): boolean => {
-      while (node && node !== document.body) {
-        if ((node as HTMLElement).tagName === tagName) {
-          return true;
-        }
-        node = node.parentNode;
-      }
-      return false;
-    };
-
-    // Check for bold formatting
-    newActiveFormat.bold =
-      hasAncestor(node, 'B') ||
-      hasAncestor(node, 'STRONG') ||
-      window.getComputedStyle(node).fontWeight === '700';
-
-    // Check for italic formatting
-    newActiveFormat.italic =
-      hasAncestor(node, 'I') ||
-      hasAncestor(node, 'EM') ||
-      window.getComputedStyle(node).fontStyle === 'italic';
-
-    // Check for underline formatting
-    newActiveFormat.underline =
-      hasAncestor(node, 'U') ||
-      window.getComputedStyle(node).textDecorationLine.includes('underline');
-
-    // Check for strikethrough formatting
-    newActiveFormat.strikeThrough =
-      hasAncestor(node, 'S') ||
-      hasAncestor(node, 'STRIKE') ||
-      window.getComputedStyle(node).textDecorationLine.includes('line-through');
-
-    // Check for text alignment
-    const textAlign = window.getComputedStyle(node).textAlign;
-    const normalizedAlign =
-      textAlign === 'start'
-        ? 'left'
-        : textAlign === 'end'
-        ? 'right'
-        : textAlign;
-
-    newActiveFormat.justifyLeft = normalizedAlign === 'left';
-    newActiveFormat.justifyCenter = normalizedAlign === 'center';
-    newActiveFormat.justifyRight = normalizedAlign === 'right';
-    newActiveFormat.justifyFull = normalizedAlign === 'justify';
-
-    // Check for unordered list
-    newActiveFormat.insertUnorderedList = hasAncestor(node, 'UL');
-
-    // Check for ordered list
-    newActiveFormat.insertOrderedList = hasAncestor(node, 'OL');
-    
-    // Only update state if there is a change
-    setActiveFormats((prev) => {
-      const hasChanged = Object.keys(newActiveFormat).some(
-        (key) => prev[key] !== newActiveFormat[key]
-      ) || Object.keys(prev).length !== Object.keys(newActiveFormat).length;
-
-      return hasChanged ? newActiveFormat : prev;
-    });
+  const run = useCallback<Run>((command, value) => {
+    if (!latest.current.disabled) latest.current.onCommand(command, value);
   }, []);
 
+  /** The editable root that owns `node`, if this toolbar controls it. */
+  const getEditorRoot = useCallback(
+    (node: Node | null): HTMLElement | null => {
+      const element = toElement(node);
+      if (!element) return null;
+      const root = editorRef ? editorRef.current : element.closest<HTMLElement>('[contenteditable="true"]');
+      return root && root.contains(element) ? root : null;
+    },
+    [editorRef]
+  );
+
   useEffect(() => {
-    const debounceDetectFormatting = debounce(detectFormatting, 200);
-    document.addEventListener('selectionchange', debounceDetectFormatting);
-    return () =>
-      document.removeEventListener('selectionchange', debounceDetectFormatting);
-  }, [detectFormatting]);
+    const detectFormatting = () => {
+      const range = getActiveRange();
+      if (!range) return;
+      const element = toElement(range.startContainer);
+      const root = getEditorRoot(element);
+      if (!element || !root) return; // selection belongs to another editor (or none)
+
+      const has = (selector: string) => {
+        const match = element.closest(selector);
+        return !!match && root.contains(match);
+      };
+      const style = window.getComputedStyle(element);
+      const align = style.textAlign === "start" ? "left" : style.textAlign === "end" ? "right" : style.textAlign;
+      const block = element.closest("h1, h2, h3, h4, h5, h6, blockquote, pre, p");
+
+      const next: ActiveFormats = {
+        bold: has("b, strong") || Number(style.fontWeight) >= 600 || style.fontWeight === "bold",
+        italic: has("i, em") || style.fontStyle === "italic",
+        underline: has('u, [style*="underline"]'),
+        strikeThrough: has('s, strike, del, [style*="line-through"]'),
+        justifyLeft: align === "left",
+        justifyCenter: align === "center",
+        justifyRight: align === "right",
+        justifyFull: align === "justify",
+        insertUnorderedList: has("ul"),
+        insertOrderedList: has("ol"),
+        link: has("a[href]"),
+        block: block && root.contains(block) ? block.tagName.toLowerCase() : "p",
+      };
+
+      // Same values -> keep the previous object -> React bails out, no re-render.
+      setActiveFormats((prev) => (sameFormats(prev, next) ? prev : next));
+    };
+
+    const onSelectionChange = debounce(detectFormatting, 100);
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => {
+      onSelectionChange.cancel();
+      document.removeEventListener("selectionchange", onSelectionChange);
+    };
+  }, [getEditorRoot]);
+
+  /** Keep focus (and therefore the selection) in the editor when toolbar buttons are pressed. */
+  const handleMouseDown = useCallback((event: MouseEvent<HTMLDivElement>) => {
+    if (!(event.target as HTMLElement).closest("input, select, textarea, label")) event.preventDefault();
+  }, []);
+
+  const openLinkPanel = useCallback(() => {
+    const root = editorRef?.current ?? getEditorRoot(getActiveRange()?.startContainer ?? null);
+    const range = getSelectionRangeIn(root);
+    const existing = toElement(range?.startContainer ?? null)?.closest("a[href]");
+    linkContextRef.current = {
+      selectedText: range?.toString() ?? "",
+      initialURL: existing && root?.contains(existing) ? existing.getAttribute("href") ?? "" : "",
+    };
+    setPendingHighlight(range);
+  }, [editorRef, getEditorRoot]);
+
+  // Stable render-props for dropdowns whose content doesn't depend on toolbar state.
+  const renderTablePanel = useCallback(
+    (close: () => void) => (
+      <div className="tc-table-panel">
+        <TableSelector
+          onTableCreate={(rows, cols) => {
+            run("insertHTML", createTableHTML(rows, cols));
+            close();
+          }}
+        />
+        <div className="tc-table-actions">
+          {TABLE_ACTIONS.map(([command, label]) => (
+            <button key={command} type="button" onClick={() => run(command)}>
+              {label}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => {
+              run("insertHorizontalRule");
+              close();
+            }}
+          >
+            Horizontal Line
+          </button>
+        </div>
+      </div>
+    ),
+    [run]
+  );
+
+  const renderLinkPanel = useCallback(
+    (close: () => void) => (
+      <LinkPanel
+        {...linkContextRef.current}
+        onSubmit={(url) => {
+          run("createLink", url);
+          close();
+        }}
+      />
+    ),
+    [run]
+  );
+
+  const renderImagePanel = useCallback(
+    (close: () => void) => (
+      <ImagePanel
+        onFile={(file) => {
+          const { onInsertImageFromDevice: onFile, disabled: isDisabled } = latest.current;
+          if (onFile && !isDisabled) {
+            onFile(file);
+            close();
+          }
+        }}
+        onURL={(url) => {
+          const { onInsertImageFromURL: onURL, disabled: isDisabled } = latest.current;
+          if (onURL && !isDisabled) {
+            onURL(url);
+            close();
+          }
+        }}
+      />
+    ),
+    []
+  );
+
+  const renderSymbolPanel = useCallback(
+    (close: () => void) => (
+      <div className="tc-symbols">
+        {SYMBOLS.map((symbol) => (
+          <button
+            key={symbol}
+            type="button"
+            aria-label={`Insert ${symbol}`}
+            onClick={() => {
+              run("insertText", symbol);
+              close();
+            }}
+          >
+            {symbol}
+          </button>
+        ))}
+      </div>
+    ),
+    [run]
+  );
+
+  // Depends on activeFormats, so it is recreated only when formats actually change.
+  const renderAlignmentPanel = useCallback(
+    (close: () => void) => (
+      <div className="tc-align-options">
+        {ALIGNMENTS.map(([command, label, icon]) => (
+          <button
+            key={command}
+            type="button"
+            aria-label={label}
+            title={label}
+            aria-pressed={!!activeFormats[command]}
+            className={activeFormats[command] ? "tc-active" : undefined}
+            onClick={() => {
+              run(command);
+              close();
+            }}
+          >
+            {icon}
+          </button>
+        ))}
+      </div>
+    ),
+    [activeFormats, run]
+  );
+
+  const alignIcon = activeFormats.justifyCenter
+    ? ICONS.alignCenter
+    : activeFormats.justifyRight
+      ? ICONS.alignRight
+      : activeFormats.justifyFull
+        ? ICONS.alignJustify
+        : ICONS.alignLeft;
+
+  const f = activeFormats;
 
   return (
     <div
-      id='toolbar'
-      className={`toolbar ${
-        toolbarClassName ? toolbarClassName : 'default-toolbar-class'
-      }`}
-      onClick={(e) => e.stopPropagation()}
+      className={`tc-toolbar ${toolbarClassName ?? "tc-toolbar-frame"}${disabled ? " tc-toolbar-disabled" : ""}`}
+      role="toolbar"
+      aria-label="Text formatting"
+      aria-disabled={disabled}
+      data-textcrafter-theme={theme === "system" ? undefined : theme}
+      onMouseDown={handleMouseDown}
     >
-      {/* Font Family and Size */}
-      <div
-        id='font-group'
-        className='toolbar-group'
-      >
-        <select
-          onChange={(e) => {
-            e.preventDefault();
-            onCommand('fontName', e.target.value);
-          }}
-          role='combobox'
-        >
-          <option value=''>Font Family</option>
-          <option value='Arial'>Arial</option>
-          <option value='Courier New'>Courier New</option>
-          <option value='Georgia'>Georgia</option>
-          <option value='Tahoma'>Tahoma</option>
-          <option value='Times New Roman'>T New Roman</option>
-          <option value='Verdana'>Verdana</option>
-        </select>
-        <select
-          onChange={(e) => {
-            e.preventDefault();
-            onCommand('fontSize', e.target.value);
-          }}
-        >
-          <option value=''>Font Size</option>
-          <option value='1'>Tiny</option>
-          <option value='2'>Small</option>
-          <option value='3'>Regular</option>
-          <option value='4'>Medium</option>
-          <option value='5'>Large</option>
-          <option value='6'>E.Large</option>
-          <option value='7'>Huge</option>
-        </select>
+      <div className="tc-group tc-group-font">
+        <ActionSelect label="Font family" placeholder="Font Family" command="fontName" options={FONT_FAMILIES} onRun={run} disabled={disabled} />
+        <ActionSelect label="Font size" placeholder="Font Size" command="fontSize" options={FONT_SIZES} onRun={run} disabled={disabled} />
       </div>
 
-      {/* Text Formatting */}
-      <div
-        id='text-formatting-group'
-        className='toolbar-group'
-      >
-        <button
-          type='button'
-          onClick={() => onCommand('bold')}
-          style={{ fontWeight: '700' }}
-          className={activeFormats.bold ? 'active' : ''}
-          aria-label='Bold'
-        >
+      <div className="tc-group tc-group-format">
+        <ToolButton command="bold" label="Bold" toggle active={!!f.bold} onRun={run} disabled={disabled} style={STYLES.bold}>
           B
-        </button>
-        <button
-          type='button'
-          onClick={() => onCommand('italic')}
-          className={activeFormats.italic ? 'active' : ''}
-          style={{ fontStyle: 'italic' }}
-          aria-label='Italic'
-        >
+        </ToolButton>
+        <ToolButton command="italic" label="Italic" toggle active={!!f.italic} onRun={run} disabled={disabled} style={STYLES.italic}>
           I
-        </button>
-        <button
-          type='button'
-          onClick={() => onCommand('underline')}
-          className={activeFormats.underline ? 'active' : ''}
-          style={{ textDecoration: 'underline' }}
-          aria-label='Underline'
-        >
+        </ToolButton>
+        <ToolButton command="underline" label="Underline" toggle active={!!f.underline} onRun={run} disabled={disabled} style={STYLES.underline}>
           U
-        </button>
-        <button
-          type='button'
-          onClick={() => onCommand('strikeThrough')}
-          className={activeFormats.strikeThrough ? 'active' : ''}
-          style={{ textDecoration: 'line-through' }}
-          aria-label='strikeThrough'
-        >
+        </ToolButton>
+        <ToolButton command="strikeThrough" label="Strikethrough" toggle active={!!f.strikeThrough} onRun={run} disabled={disabled} style={STYLES.strike}>
           abc
-        </button>
-        <button
-          type='button'
-          onClick={() => onCommand('removeFormat')}
-          title='Clear Formatting'
+        </ToolButton>
+        <ToolButton command="removeFormat" label="Clear formatting" onRun={run} disabled={disabled}>
+          {ICONS.clear}
+        </ToolButton>
+      </div>
+
+      <div className="tc-group tc-group-color">
+        <ColorPicker letter="A" label="Text color" command="foreColor" initialColor="#000000" onRun={run} disabled={disabled} />
+        <ColorPicker letter="H" label="Highlight color" command="hiliteColor" initialColor="#ffff00" onRun={run} disabled={disabled} />
+      </div>
+
+      <div className="tc-group tc-group-align">
+        <Dropdown
+          className="tc-dropdown-align"
+          title="Text alignment"
+          label={alignIcon}
+          active={!!(f.justifyCenter || f.justifyRight || f.justifyFull)}
+          disabled={disabled}
         >
-          <ClearFormatIcon className='button-icon' />
-        </button>
+          {renderAlignmentPanel}
+        </Dropdown>
       </div>
 
-      {/* Text Color and Background Color */}
-      <div
-        id='color-group'
-        className='toolbar-group'
-      >
-        <label className='color-picker'>
-          A
-          <input
-            type='color'
-            onChange={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onCommand('foreColor', e.target.value);
-            }}
-            onMouseDown={(e) => e.preventDefault()}
-            title='Text Color'
-          />
-        </label>
-        <label className='color-picker'>
-          H
-          <input
-            type='color'
-            onChange={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onCommand('hiliteColor', e.target.value);
-            }}
-            onMouseDown={(e) => e.preventDefault()}
-            title='Highlight Color'
-          />
-        </label>
+      <div className="tc-group tc-group-list">
+        <ToolButton command="insertUnorderedList" label="Bulleted list" toggle active={!!f.insertUnorderedList} onRun={run} disabled={disabled}>
+          {ICONS.bullet}
+        </ToolButton>
+        <ToolButton command="insertOrderedList" label="Numbered list" toggle active={!!f.insertOrderedList} onRun={run} disabled={disabled}>
+          {ICONS.number}
+        </ToolButton>
       </div>
 
-      {/* Text Alignment */}
-      <div
-        id='alignment-group'
-        className='toolbar-group'
-      >
-        <div className='alignment-container'>
-          <button
-            type='button'
-            className={isSelectAlign ? 'active' : ''}
-          >
-            {' '}
-            {activeFormats?.justifyLeft ? (
-              <AlignLeftIcon className='button-icon' />
-            ) : activeFormats?.justifyCenter ? (
-              <AlignCenterIcon className='button-icon' />
-            ) : activeFormats?.justifyRight ? (
-              <AlignRightIcon className='button-icon' />
-            ) : activeFormats?.justifyFull ? (
-              <AlignJustifyIcon className='button-icon' />
-            ) : (
-              <AlignLeftIcon className='button-icon' />
-            )}
-          </button>
-          <div className='alignment-selector-container'>
-            <div className='alignment-selector-show'>
-              <div className='alignment-option-button'>
-                <button
-                  type='button'
-                  onClick={() => onCommand('justifyLeft')}
-                  className={activeFormats.justifyLeft ? 'active' : ''}
-                >
-                  <AlignLeftIcon className='button-icon' />
-                </button>
-                <button
-                  type='button'
-                  onClick={() => onCommand('justifyCenter')}
-                  className={activeFormats.justifyCenter ? 'active' : ''}
-                >
-                  <AlignCenterIcon className='button-icon' />
-                </button>
-                <button
-                  type='button'
-                  onClick={() => onCommand('justifyRight')}
-                  className={activeFormats.justifyRight ? 'active' : ''}
-                >
-                  <AlignRightIcon className='button-icon' />
-                </button>
-                <button
-                  type='button'
-                  onClick={() => onCommand('justifyFull')}
-                  className={activeFormats.justifyFull ? 'active' : ''}
-                >
-                  <AlignJustifyIcon className='button-icon' />
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+      <div className="tc-group tc-group-table">
+        <Dropdown className="tc-dropdown-table" title="Table" label={ICONS.table} disabled={disabled}>
+          {renderTablePanel}
+        </Dropdown>
       </div>
 
-      {/* List Options */}
-      <div
-        id='list-group'
-        className='toolbar-group'
-      >
-        <button
-          type='button'
-          onClick={() => onCommand('insertUnorderedList')}
-          className={activeFormats.insertUnorderedList ? 'active' : ''}
+      <div className="tc-group tc-group-insert">
+        <Dropdown
+          className="tc-dropdown-link"
+          title="Insert link"
+          label={ICONS.link}
+          active={!!f.link}
+          disabled={disabled}
+          onOpen={openLinkPanel}
+          onClose={clearPendingHighlight}
         >
-          <ListBulletIcon className='button-icon' />
-        </button>
-        <button
-          type='button'
-          onClick={() => onCommand('insertOrderedList')}
-          className={activeFormats.insertOrderedList ? 'active' : ''}
-        >
-          <ListNumberIcon className='button-icon' />
-        </button>
+          {renderLinkPanel}
+        </Dropdown>
+        <ToolButton command="unlink" label="Remove link" onRun={run} disabled={disabled}>
+          {ICONS.unlink}
+        </ToolButton>
+        <Dropdown className="tc-dropdown-image" title="Insert image" label={ICONS.image} disabled={disabled}>
+          {renderImagePanel}
+        </Dropdown>
       </div>
 
-      {/* Table Option */}
-      <div
-        id='table-group'
-        className='toolbar-group'
-      >
-        <div className='table-container'>
-          <button type='button'>
-            <TableIcon className='button-icon' />
-          </button>
-          <div className='table-selector-container'>
-            <div className='table-selector-show'>
-              <TableSelector onTableCreate={handleTableCreate} />
-              <div className='table-option-button'>
-                <button
-                  type='button'
-                  onClick={() => addRow()}
-                  value='addRow'
-                >
-                  Add Row
-                </button>
-                <button
-                  type='button'
-                  onClick={() => removeRow()}
-                  value='removeRow'
-                >
-                  Remove Row
-                </button>
-                <button
-                  type='button'
-                  onClick={() => addColumn()}
-                  value='addColumn'
-                >
-                  Add Column
-                </button>
-                <button
-                  type='button'
-                  onClick={() => removeColumn()}
-                  value='removeColumn'
-                >
-                  Remove Column
-                </button>
-                <button
-                  type='button'
-                  onClick={() => onCommand('insertHorizontalRule')}
-                  value='horizontalLine'
-                >
-                  Horizontal Line
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+      <div className="tc-group tc-group-block">
+        <BlockSelect value={typeof f.block === "string" ? f.block : "p"} onRun={run} disabled={disabled} />
       </div>
 
-      {/* Link and Image Insertion */}
-      <div
-        id='link-image-group'
-        className='toolbar-group'
-      >
-        <div id='link'>
-          <button
-            type='button'
-            className='link-selector-button'
-          >
-            <LinkAddIcon className='button-icon' />
-          </button>
-          <div className='link-selector-container'>
-            <div className='link-selector-show'>
-              <div className='link-insert-option'>
-                {selectedText && (
-                  <div className='link-selected-text'>
-                    <span>
-                      {' '}
-                      Linking:{' '}
-                      {selectedText.length > 20
-                        ? `${selectedText.substring(0, 20)}...`
-                        : selectedText}
-                    </span>
-                    <button
-                      type='button'
-                      className='link-unselect-button'
-                      onClick={clearSelection}
-                    >
-                      ✕
-                    </button>
-                  </div>
-                )}
-                <div className='link-insert-url'>
-                  <input
-                    type='url'
-                    placeholder='URL'
-                    onChange={(e) => setInsertURL(e.target.value)}
-                    onClick={(e) => e.stopPropagation()}
-                    onFocus={saveSelection}
-                  />
-                  <button
-                    type='button'
-                    className='link-insert-url-button'
-                    onClick={() => {
-                      if (insertURL && onCommand && restoreSelection()) {
-                        onCommand('createLink', insertURL);
-                        document.querySelector<HTMLInputElement>(
-                          '.link-insert-url input'
-                        )!.value = '';
-                        setInsertURL('');
-                        clearSelection(); // Clear the selection after applying
-                      }
-                    }}
-                  >
-                    <AttachIcon className='button-icon' />
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-        <button
-          type='button'
-          onClick={() => onCommand('unlink')}
-        >
-          <LinkRemoveIcon className='button-icon' />
-        </button>
-        <div id='image'>
-          <button
-            type='button'
-            className='image-selector-button'
-          >
-            <InsertImageIcon className='button-icon' />
-          </button>
-          <div className='image-selector-container'>
-            <div className='image-selector-show'>
-              <div className='image-option-button'>
-                <label
-                  htmlFor='file-upload'
-                  className='custom-file-upload'
-                >
-                  <div
-                    className='image-insert-button'
-                    title='Browse Folder'
-                  >
-                    <FolderIcon className='button-icon' />
-                  </div>
-                  <input
-                    accept='image/*'
-                    type='file'
-                    id='file-upload'
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file && onInsertImageFromDevice) {
-                        onInsertImageFromDevice(file);
-                        e.target.value = '';
-                      }
-                    }}
-                  />
-                </label>
-
-                <div className='image-insert-url'>
-                  <input
-                    type='url'
-                    placeholder='Image URL'
-                    onBlur={(e) => {
-                      setImageURL(e.target.value);
-                    }}
-                  />
-                  <button
-                    type='button'
-                    className='image-insert-url-button'
-                    onClick={() => {
-                      if (imageURL && onInsertImageFromURL) {
-                        onInsertImageFromURL(imageURL);
-                        document.querySelector<HTMLInputElement>(
-                          '.image-insert-url input'
-                        )!.value = '';
-                        setImageURL('');
-                      }
-                    }}
-                  >
-                    <AttachIcon className='button-icon' />
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+      <div className="tc-group tc-group-symbol">
+        <Dropdown className="tc-dropdown-symbol" title="Symbols" label="Symbols" disabled={disabled}>
+          {renderSymbolPanel}
+        </Dropdown>
       </div>
 
-      {/* Headings and Block Styles */}
-      <div
-        id='block-style-group'
-        className='toolbar-group'
-      >
-        <select
-          onChange={(e) => {
-            e.preventDefault();
-            onCommand('formatBlock', e.target.value);
-          }}
-        >
-          <option value='p'>Normal Text</option>
-          <option value='h1'>Heading 1</option>
-          <option value='h2'>Heading 2</option>
-          <option value='h3'>Heading 3</option>
-          <option value='blockquote'>Blockquote</option>
-          <option value='pre'>Code Block</option>
-        </select>
-      </div>
-
-      <div
-        id='symbol-group'
-        className='toolbar-group'
-      >
-        <div className='symbol-container'>
-          <button type='button'>Symbols</button>
-          <div className='symbol-selector-container'>
-            <div className='symbol-selector-show'>
-              <div className='symbol-option-button'>
-                <button
-                  type='button'
-                  onClick={() => onCommand('insertHTML', '&copy;')}
-                >
-                  ©
-                </button>
-                <button
-                  type='button'
-                  onClick={() => onCommand('insertHTML', '&euro;')}
-                >
-                  €
-                </button>
-                <button
-                  type='button'
-                  onClick={() => onCommand('insertHTML', '&trade;')}
-                >
-                  ™
-                </button>
-                <button
-                  type='button'
-                  onClick={() => onCommand('insertHTML', '&#10077;')}
-                >
-                  ❝
-                </button>
-                <button
-                  type='button'
-                  onClick={() => onCommand('insertHTML', '&#10078;')}
-                >
-                  ❞
-                </button>
-                <button
-                  type='button'
-                  onClick={() => onCommand('insertHTML', '&#10003;')}
-                >
-                  ✓
-                </button>
-                <button
-                  type='button'
-                  onClick={() => onCommand('insertHTML', '😊')}
-                >
-                  😊
-                </button>
-                <button
-                  type='button'
-                  onClick={() => onCommand('insertHTML', '👍')}
-                >
-                  👍
-                </button>
-                <button
-                  type='button'
-                  onClick={() => onCommand('insertHTML', '🎉')}
-                >
-                  🎉
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Undo and Redo */}
-      <div
-        id='undo-redo-group'
-        className='toolbar-group'
-      >
-        <button
-          type='button'
-          onClick={() => onCommand('undo')}
-        >
-          <UndoIcon className='button-icon' />
-        </button>
-        <button
-          type='button'
-          onClick={() => onCommand('redo')}
-        >
-          <RedoIcon className='button-icon' />
-        </button>
+      <div className="tc-group tc-group-history">
+        <ToolButton command="undo" label="Undo" onRun={run} disabled={disabled}>
+          {ICONS.undo}
+        </ToolButton>
+        <ToolButton command="redo" label="Redo" onRun={run} disabled={disabled}>
+          {ICONS.redo}
+        </ToolButton>
       </div>
     </div>
   );
 };
+Toolbar.displayName = "TextCrafterToolbar";
 
-export default memo(Toolbar);
+const MemoToolbar = memo(Toolbar);
+MemoToolbar.displayName = "TextCrafterToolbar";
+
+export default MemoToolbar;

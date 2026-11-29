@@ -1,16 +1,16 @@
-import { getActiveRange } from "./getActiveRange";
-import { placeCaretAfter } from "./caret";
+import { getActiveRange, placeCaretAfter } from "./selection";
 
-export const wrapSelection = (
-  tag: keyof HTMLElementTagNameMap,
-  attrs?: Record<string, string>
-) => {
+/**
+ * Manually wrap the current selection in an element. Used only as a fallback when
+ * `document.execCommand` is unavailable (it is not part of the undo stack).
+ */
+export const wrapSelection = (tag: keyof HTMLElementTagNameMap, attrs?: Record<string, string>) => {
   const range = getActiveRange();
   if (!range || range.collapsed) return;
-  const frag = range.extractContents();
+  const fragment = range.extractContents();
   const el = document.createElement(tag);
-  if(attrs) Object.entries(attrs).forEach(([k,v])=>el.setAttribute(k,v));
-  el.appendChild(frag);
+  if (attrs) Object.entries(attrs).forEach(([key, value]) => el.setAttribute(key, value));
+  el.appendChild(fragment);
   range.insertNode(el);
   placeCaretAfter(el);
 };
