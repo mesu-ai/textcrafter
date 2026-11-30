@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [3.0.0] - 2026-11-30
 
 ### Performance
 - Typing no longer re-renders the editor UI. The editor is split into a tiny controlled shell and a memoized view fed only stable props, so the toolbar and editor body don't re-render on keystrokes, even when `onChange` is an inline arrow function (verified with React render tracking in Chrome).
@@ -39,6 +39,7 @@
 - The image `selected` class and the temporary link highlight `<span>` leaked into the `onChange` HTML.
 - Image resize distorted images when `max-width` applied; resize now keeps the aspect ratio and works with touch (pointer events).
 - Upload and delete failures are caught and logged instead of causing unhandled promise rejections.
+- In Chrome, pasted content and links inserted at the caret were saved with junk `background-color: rgba(0, 0, 0, 0)` styles and extra `<span>` wrappers; the saved HTML is now clean.
 - The CommonJS build (`dist/index.cjs.js`) could not be loaded because the package is `"type": "module"`; it is now `dist/index.cjs` with an `exports` map.
 - CSS variables had no defaults, so buttons and borders were invisible unless the app defined every variable.
 
@@ -48,6 +49,7 @@
 
 ### Added
 - `placeholder` prop.
+- `pasteMode` prop (`"clean"` default, `"keep"`, `"plain"`): pasted Word/Google Docs/web content is cleaned to match content typed in the editor.
 - Paste images from the clipboard; Delete/Backspace removes a selected image.
 - "Delete Table" action; editing an existing link when the caret is inside it; bare domains become `https://` links and emails become `mailto:` links.
 - Accessible names, `aria-pressed` and `aria-expanded` on toolbar controls; `role="toolbar"`.

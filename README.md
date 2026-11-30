@@ -226,6 +226,7 @@ export default App;
 | `isEditable` | `boolean` | `true` | `false` makes the editor read-only and disables the toolbar. |
 | `placeholder` | `string` | — | Text shown while the editor is empty. |
 | `theme` | `"system" \| "light" \| "dark"` | `"system"` | `"system"` follows the OS. Pass `"light"`/`"dark"` when your app has its own theme toggle. |
+| `pasteMode` | `"clean" \| "keep" \| "plain"` | `"clean"` | `"clean"` keeps structure and meaningful formatting (headings, lists, tables, links, bold/italic, colors) and drops Word/Google Docs styling. `"keep"` also keeps font families and sizes. `"plain"` pastes text only. |
 | `isServer` | `boolean` | `false` | Use `handleImageUpload` / `handleImageDelete` instead of inlining images as base64. |
 | `handleImageUpload` | `(file: File) => Promise<string>` | — | Upload an image and resolve with its URL. Errors are caught and logged. |
 | `handleImageDelete` | `(src: string) => Promise<void>` | — | Called when an image is removed from the editor. |
