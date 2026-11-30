@@ -69,14 +69,14 @@ describe("Toolbar", () => {
 
     fireEvent.click(trigger);
     expect(trigger).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "Add Row" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Insert Row" })).toBeInTheDocument();
 
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByRole("button", { name: "Add Row" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Insert Row" })).not.toBeInTheDocument();
 
     fireEvent.click(trigger);
     fireEvent.mouseDown(document.body);
-    expect(screen.queryByRole("button", { name: "Add Row" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Insert Row" })).not.toBeInTheDocument();
   });
 
   it("creates a table from the grid", () => {
@@ -86,17 +86,17 @@ describe("Toolbar", () => {
     const [command, html] = onCommand.mock.calls[0];
     expect(command).toBe("insertHTML");
     expect(html).toContain("<table");
-    expect(screen.queryByRole("button", { name: "Add Row" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Insert Row" })).not.toBeInTheDocument();
   });
 
   it("routes table actions through onCommand", () => {
     render(<Toolbar onCommand={onCommand} />);
     fireEvent.click(screen.getByRole("button", { name: "Table" }));
     for (const [label, command] of [
-      ["Add Row", "addRow"],
-      ["Remove Row", "removeRow"],
-      ["Add Column", "addColumn"],
-      ["Remove Column", "removeColumn"],
+      ["Insert Row", "addRow"],
+      ["Delete Row", "removeRow"],
+      ["Insert Column", "addColumn"],
+      ["Delete Column", "removeColumn"],
       ["Delete Table", "deleteTable"],
     ]) {
       fireEvent.click(screen.getByRole("button", { name: label }));

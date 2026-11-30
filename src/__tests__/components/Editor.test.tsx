@@ -178,7 +178,7 @@ describe("Editor: multiple instances on one page", () => {
     );
     const toolbars = screen.getAllByRole("toolbar");
     fireEvent.click(within(toolbars[1]).getByRole("button", { name: "Table" }));
-    fireEvent.click(within(toolbars[1]).getByRole("button", { name: "Add Row" }));
+    fireEvent.click(within(toolbars[1]).getByRole("button", { name: "Insert Row" }));
 
     expect(first).not.toHaveBeenCalled();
     expect((lastHtml(second).match(/<tr>/g) ?? []).length).toBe(3);
@@ -421,7 +421,7 @@ describe("Editor: commands", () => {
 
     selectContents(table.tBodies[0].rows[0].cells[0], true);
     fireEvent.click(screen.getByRole("button", { name: "Table" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add Column" }));
+    fireEvent.click(screen.getByRole("button", { name: "Insert Column" }));
     expect(table.rows[0].cells).toHaveLength(4);
     expect(lastHtml(onChange)).toContain("<table");
   });

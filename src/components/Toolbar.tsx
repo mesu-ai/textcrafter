@@ -82,10 +82,10 @@ const BLOCK_FORMATS = [
 const SYMBOLS = ["©", "€", "™", "❝", "❞", "✓", "😊", "👍", "🎉"];
 
 const TABLE_ACTIONS = [
-  ["addRow", "Add Row"],
-  ["removeRow", "Remove Row"],
-  ["addColumn", "Add Column"],
-  ["removeColumn", "Remove Column"],
+  ["addRow", "Insert Row"],
+  ["removeRow", "Delete Row"],
+  ["addColumn", "Insert Column"],
+  ["removeColumn", "Delete Column"],
   ["deleteTable", "Delete Table"],
 ] as const;
 
