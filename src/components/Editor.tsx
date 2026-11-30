@@ -28,7 +28,7 @@ import {
 import { escapeHtml, normalizeLinkUrl, sanitizeUrl } from "../utils/sanitize";
 import { PasteMode, cleanPastedHTML, textToHTML } from "../utils/paste";
 import { IMAGE_CONTAINER_CLASS, listItemStyle, listStyle } from "../utils/constant";
-import { ensureResponsiveImages, normalizeDeprecatedMarkup } from "../utils/normalize";
+import { ensureResponsiveImages, normalizeDeprecatedMarkup, stripTransparentBackgrounds } from "../utils/normalize";
 import { addColumn, addRow, deleteTable, removeColumn, removeRow } from "../utils/table";
 import { useIsomorphicLayoutEffect } from "../utils/useIsomorphicLayoutEffect";
 
@@ -301,6 +301,7 @@ const EditorView = memo(function EditorView({
 
       if (exec("insertHTML", markStyles(html))) {
         restoreStyles(editor);
+        stripTransparentBackgrounds(editor);
         return;
       }
 

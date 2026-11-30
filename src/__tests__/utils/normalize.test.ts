@@ -1,4 +1,34 @@
-import { ensureResponsiveImages, normalizeDeprecatedMarkup } from "../../utils/normalize";
+import { ensureResponsiveImages, normalizeDeprecatedMarkup, stripTransparentBackgrounds } from "../../utils/normalize";
+
+describe("stripTransparentBackgrounds", () => {
+  it("removes Chrome's transparent backgrounds, unwraps bare spans, keeps real styles and the caret", () => {
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    root.innerHTML =
+      '<p>a<b style="background-color: rgba(0, 0, 0, 0);">Bold</b>' +
+      '<span style="background-color: rgba(0, 0, 0, 0);"> text</span>' +
+      '<span style="background-color: transparent; color: red;">red</span>' +
+      '<span style="background-color: rgb(255, 255, 0);">hl</span>' +
+      '<a href="x" style="background-color: rgba(0, 0, 0, 0);">link</a></p>';
+    const text = root.querySelectorAll("span")[0].firstChild as Text;
+    const range = document.createRange();
+    range.setStart(text, 3);
+    range.collapse(true);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(range);
+
+    stripTransparentBackgrounds(root);
+
+    expect(root.innerHTML).toBe(
+      '<p>a<b>Bold</b> text<span style="color: red;">red</span>' +
+        '<span style="background-color: rgb(255, 255, 0);">hl</span><a href="x">link</a></p>'
+    );
+    const caret = getSelection()!.getRangeAt(0);
+    expect(caret.startContainer).toBe(text);
+    expect(caret.startOffset).toBe(3);
+    root.remove();
+  });
+});
 
 describe("ensureResponsiveImages", () => {
   it("restores max-width/height that Chrome's insertHTML strips, keeping explicit values", () => {

@@ -66,6 +66,42 @@ export const ensureResponsiveImages = (root: HTMLElement) => {
   });
 };
 
+const TRANSPARENT = /^(transparent|rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\))$/i;
+
+/**
+ * Chrome's insertHTML copies a transparent `background-color` declared on the editor (or an
+ * ancestor) onto every inserted inline element, and wraps bare text in `<span style=...>`.
+ * A transparent background is a no-op, so drop it and unwrap spans left without attributes.
+ * The selection is kept (unwrapping moves text nodes, which would collapse the caret).
+ */
+export const stripTransparentBackgrounds = (root: HTMLElement) => {
+  const targets = Array.from(root.querySelectorAll<HTMLElement>('[style*="background"]')).filter((el) =>
+    TRANSPARENT.test(el.style.backgroundColor.trim())
+  );
+  if (!targets.length) return;
+
+  const selection = root.ownerDocument.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+  const saved = range && ([range.startContainer, range.startOffset, range.endContainer, range.endOffset] as const);
+
+  targets.forEach((el) => {
+    el.style.removeProperty("background-color");
+    if (!el.getAttribute("style")?.trim()) el.removeAttribute("style");
+    if (el.localName === "span" && el.attributes.length === 0) el.replaceWith(...Array.from(el.childNodes));
+  });
+
+  if (!saved || !selection || !saved[0].isConnected || !saved[2].isConnected) return;
+  try {
+    const restored = root.ownerDocument.createRange();
+    restored.setStart(saved[0], saved[1]);
+    restored.setEnd(saved[2], saved[3]);
+    selection.removeAllRanges();
+    selection.addRange(restored);
+  } catch {
+    // Offsets no longer valid: leave the browser's selection as is.
+  }
+};
+
 /**
  * Rewrite deprecated markup inside `root` in place.
  * Returns true if anything changed.
