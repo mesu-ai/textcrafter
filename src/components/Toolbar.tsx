@@ -20,6 +20,7 @@ import { createTableHTML } from "../utils/table";
 import { getActiveRange, getSelectionRangeIn, toElement } from "../utils/selection";
 import { debounce } from "../utils/debounce";
 import { useIsomorphicLayoutEffect } from "../utils/useIsomorphicLayoutEffect";
+import { FONT_SIZE_MAP } from "../utils/normalize";
 
 export interface ToolbarProps {
   toolbarClassName?: string;
@@ -42,24 +43,32 @@ export type EditorTheme = "system" | "light" | "dark";
 type Run = (command: string, value?: string) => void;
 type ActiveFormats = Record<string, boolean | string>;
 
-const FONT_FAMILIES = [
-  ["Arial", "Arial"],
-  ["Courier New", "Courier New"],
-  ["Georgia", "Georgia"],
-  ["Tahoma", "Tahoma"],
-  ["Times New Roman", "T New Roman"],
-  ["Verdana", "Verdana"],
-] as const;
+interface MenuOption {
+  value: string;
+  text: string;
+  /** Muted text on the right of the option, e.g. the px size. */
+  hint?: string;
+  /** Preview style for the option itself (hoisted, so it is the same object on every render). */
+  style?: CSSProperties;
+}
 
-const FONT_SIZES = [
-  ["1", "Tiny"],
-  ["2", "Small"],
-  ["3", "Regular"],
-  ["4", "Medium"],
-  ["5", "Large"],
-  ["6", "E.Large"],
-  ["7", "Huge"],
-] as const;
+const FONT_FAMILIES: ReadonlyArray<MenuOption> = ["Arial", "Courier New", "Georgia", "Tahoma", "Times New Roman", "Verdana"].map((font) => ({
+  value: font,
+  text: font,
+  style: { fontFamily: font },
+}));
+
+const FONT_SIZES: ReadonlyArray<MenuOption> = (
+  [
+    ["1", "Tiny"],
+    ["2", "Small"],
+    ["3", "Regular"],
+    ["4", "Medium"],
+    ["5", "Large"],
+    ["6", "Extra Large"],
+    ["7", "Huge"],
+  ] as const
+).map(([value, text]) => ({ value, text, hint: FONT_SIZE_MAP[value] }));
 
 const BLOCK_FORMATS = [
   ["p", "Normal Text"],
@@ -176,29 +185,52 @@ const ToolButton = memo(function ToolButton({ command, label, onRun, active, tog
 });
 ToolButton.displayName = "TextCrafterToolButton";
 
-interface SelectProps {
+interface MenuSelectProps {
+  className: string;
   label: string;
   placeholder: string;
   command: string;
-  options: ReadonlyArray<readonly [string, string]>;
+  options: ReadonlyArray<MenuOption>;
   onRun: Run;
   disabled?: boolean;
 }
 
-/** Action select: applies the choice, then snaps back to the placeholder so the same value can be re-applied. */
-const ActionSelect = memo(function ActionSelect({ label, placeholder, command, options, onRun, disabled }: SelectProps) {
+/**
+ * Action menu: a Dropdown whose options are buttons. Picking one applies the command and closes
+ * the menu, so the same value can be applied again. Unlike a native <select>, the trigger and
+ * the options are buttons, so mousedown is prevented and the editor keeps focus and selection.
+ */
+const MenuSelect = memo(function MenuSelect({ className, label, placeholder, command, options, onRun, disabled }: MenuSelectProps) {
+  const trigger = <span className="tc-menu-label">{placeholder}</span>;
+  const renderMenu = useCallback(
+    (close: () => void) => (
+      <div className="tc-menu">
+        {options.map(({ value, text, hint, style }) => (
+          <button
+            key={value}
+            type="button"
+            style={style}
+            onClick={() => {
+              onRun(command, value);
+              close();
+            }}
+          >
+            <span>{text}</span>
+            {hint && <span className="tc-menu-hint">{hint}</span>}
+          </button>
+        ))}
+      </div>
+    ),
+    [command, onRun, options]
+  );
+
   return (
-    <select value="" aria-label={label} title={label} disabled={disabled} onChange={(e) => e.target.value && onRun(command, e.target.value)}>
-      <option value="">{placeholder}</option>
-      {options.map(([value, text]) => (
-        <option key={value} value={value}>
-          {text}
-        </option>
-      ))}
-    </select>
+    <Dropdown className={`tc-dropdown-menu ${className}`} title={label} label={trigger} disabled={disabled}>
+      {renderMenu}
+    </Dropdown>
   );
 });
-ActionSelect.displayName = "TextCrafterActionSelect";
+MenuSelect.displayName = "TextCrafterMenuSelect";
 
 const BlockSelect = memo(function BlockSelect({ value, onRun, disabled }: { value: string; onRun: Run; disabled?: boolean }) {
   return (
@@ -567,8 +599,24 @@ const Toolbar: FC<ToolbarProps> = ({
       onMouseDown={handleMouseDown}
     >
       <div className="tc-group tc-group-font">
-        <ActionSelect label="Font family" placeholder="Font Family" command="fontName" options={FONT_FAMILIES} onRun={run} disabled={disabled} />
-        <ActionSelect label="Font size" placeholder="Font Size" command="fontSize" options={FONT_SIZES} onRun={run} disabled={disabled} />
+        <MenuSelect
+          className="tc-dropdown-font-family"
+          label="Font family"
+          placeholder="Font Family"
+          command="fontName"
+          options={FONT_FAMILIES}
+          onRun={run}
+          disabled={disabled}
+        />
+        <MenuSelect
+          className="tc-dropdown-font-size"
+          label="Font size"
+          placeholder="Font Size"
+          command="fontSize"
+          options={FONT_SIZES}
+          onRun={run}
+          disabled={disabled}
+        />
       </div>
 
       <div className="tc-group tc-group-format">
