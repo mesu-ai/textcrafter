@@ -467,8 +467,26 @@
   gap: 6px;
 }
 
-/* Menu dropdowns (font family / size): a vertical list of options. */
+/* Menu dropdowns (font family / size / block style): a vertical list of options.
+   The trigger shows the value at the caret; a fixed width keeps the toolbar from shifting as it changes. */
+.tc-toolbar .tc-dropdown-menu > .tc-dropdown-trigger {
+  justify-content: flex-start;
+}
+
+.tc-toolbar .tc-dropdown-font-family > .tc-dropdown-trigger {
+  width: 140px;
+}
+
+.tc-toolbar .tc-dropdown-font-size > .tc-dropdown-trigger {
+  width: 108px;
+}
+
+.tc-toolbar .tc-dropdown-block > .tc-dropdown-trigger {
+  width: 120px;
+}
+
 .tc-toolbar .tc-menu-label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -485,6 +503,8 @@
   min-width: 150px;
 }
 
+/* Only hovering animates. A change of the active option (the caret moved while the menu opens)
+   is instant, so the previous option doesn't fade out. */
 .tc-toolbar .tc-menu button {
   justify-content: space-between;
   gap: 16px;
@@ -492,10 +512,18 @@
   white-space: nowrap;
   border-color: transparent;
   background-color: transparent;
+  transition: none;
 }
 
 .tc-toolbar .tc-menu button:hover {
   background-color: var(--textcrafter-button-bg-hover, var(--tc-button-bg-hover));
+  transition: background-color 0.2s ease;
+}
+
+/* The option at the caret. */
+.tc-toolbar .tc-menu button.tc-active {
+  color: var(--textcrafter-accent, var(--tc-accent));
+  background-color: var(--textcrafter-active-bg, var(--tc-active-bg));
 }
 
 .tc-toolbar .tc-menu-hint {

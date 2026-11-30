@@ -70,14 +70,32 @@ const FONT_SIZES: ReadonlyArray<MenuOption> = (
   ] as const
 ).map(([value, text]) => ({ value, text, hint: FONT_SIZE_MAP[value] }));
 
-const BLOCK_FORMATS = [
-  ["p", "Normal Text"],
-  ["h1", "Heading 1"],
-  ["h2", "Heading 2"],
-  ["h3", "Heading 3"],
-  ["blockquote", "Blockquote"],
-  ["pre", "Code Block"],
-] as const;
+const BLOCK_FORMATS: ReadonlyArray<MenuOption> = [
+  { value: "p", text: "Normal Text" },
+  { value: "h1", text: "Heading 1", style: { fontSize: 18, fontWeight: 700 } },
+  { value: "h2", text: "Heading 2", style: { fontSize: 16, fontWeight: 700 } },
+  { value: "h3", text: "Heading 3", style: { fontWeight: 700 } },
+  { value: "blockquote", text: "Blockquote", style: { fontStyle: "italic" } },
+  { value: "pre", text: "Code Block", style: { fontFamily: "monospace" } },
+];
+
+/** What a menu trigger shows for the value at the caret, and which option to highlight. */
+interface MenuValue {
+  value: string;
+  display: string;
+}
+
+const describe = (option: MenuOption | undefined, fallback: string): MenuValue =>
+  option ? { value: option.value, display: option.text } : { value: "", display: fallback };
+
+/** A font that isn't in the menu (e.g. pasted "Calibri") is shown by its own name. */
+const describeFont = (family: string) => describe(FONT_FAMILIES.find((o) => o.value.toLowerCase() === family.toLowerCase()), family);
+/** A size that isn't in the menu is shown in px. */
+const describeSize = (px: string) => describe(FONT_SIZES.find((o) => o.hint === px), px);
+const describeBlock = (tag: string) => describe(BLOCK_FORMATS.find((o) => o.value === tag), "");
+
+/** First family of a computed font-family list, without quotes: `"Times New Roman", serif` -> `Times New Roman`. */
+const firstFamily = (fontFamily: string) => (fontFamily.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
 
 const SYMBOLS = ["©", "€", "™", "❝", "❞", "✓", "😊", "👍", "🎉"];
 
@@ -192,6 +210,12 @@ interface MenuSelectProps {
   command: string;
   options: ReadonlyArray<MenuOption>;
   onRun: Run;
+  /** Value of the option at the caret; highlighted in the menu. */
+  value?: string;
+  /** Trigger text for the value at the caret; the placeholder is shown when empty. */
+  display?: string;
+  /** Runs before the menu renders (used to bring `value` up to date with the caret). */
+  onOpen?: () => void;
   disabled?: boolean;
 }
 
@@ -199,51 +223,44 @@ interface MenuSelectProps {
  * Action menu: a Dropdown whose options are buttons. Picking one applies the command and closes
  * the menu, so the same value can be applied again. Unlike a native <select>, the trigger and
  * the options are buttons, so mousedown is prevented and the editor keeps focus and selection.
+ * Like the alignment control, the trigger follows the caret (`display`, `value`).
  */
-const MenuSelect = memo(function MenuSelect({ className, label, placeholder, command, options, onRun, disabled }: MenuSelectProps) {
-  const trigger = <span className="tc-menu-label">{placeholder}</span>;
+const MenuSelect = memo(function MenuSelect({ className, label, placeholder, command, options, onRun, value, display, onOpen, disabled }: MenuSelectProps) {
+  const trigger = <span className="tc-menu-label">{display || placeholder}</span>;
   const renderMenu = useCallback(
     (close: () => void) => (
       <div className="tc-menu">
-        {options.map(({ value, text, hint, style }) => (
-          <button
-            key={value}
-            type="button"
-            style={style}
-            onClick={() => {
-              onRun(command, value);
-              close();
-            }}
-          >
-            <span>{text}</span>
-            {hint && <span className="tc-menu-hint">{hint}</span>}
-          </button>
-        ))}
+        {options.map(({ value: optionValue, text, hint, style }) => {
+          const current = optionValue === value;
+          return (
+            <button
+              key={optionValue}
+              type="button"
+              style={style}
+              aria-pressed={current}
+              className={current ? "tc-active" : undefined}
+              onClick={() => {
+                onRun(command, optionValue);
+                close();
+              }}
+            >
+              <span>{text}</span>
+              {hint && <span className="tc-menu-hint">{hint}</span>}
+            </button>
+          );
+        })}
       </div>
     ),
-    [command, onRun, options]
+    [command, onRun, options, value]
   );
 
   return (
-    <Dropdown className={`tc-dropdown-menu ${className}`} title={label} label={trigger} disabled={disabled}>
+    <Dropdown className={`tc-dropdown-menu ${className}`} title={label} label={trigger} disabled={disabled} onOpen={onOpen}>
       {renderMenu}
     </Dropdown>
   );
 });
 MenuSelect.displayName = "TextCrafterMenuSelect";
-
-const BlockSelect = memo(function BlockSelect({ value, onRun, disabled }: { value: string; onRun: Run; disabled?: boolean }) {
-  return (
-    <select value={value} aria-label="Block style" title="Block style" disabled={disabled} onChange={(e) => onRun("formatBlock", e.target.value)}>
-      {BLOCK_FORMATS.map(([format, text]) => (
-        <option key={format} value={format}>
-          {text}
-        </option>
-      ))}
-    </select>
-  );
-});
-BlockSelect.displayName = "TextCrafterBlockSelect";
 
 interface ColorPickerProps {
   letter: string;
@@ -393,10 +410,6 @@ const Toolbar: FC<ToolbarProps> = ({
     latest.current = { onCommand, onInsertImageFromDevice, onInsertImageFromURL, disabled };
   });
 
-  const run = useCallback<Run>((command, value) => {
-    if (!latest.current.disabled) latest.current.onCommand(command, value);
-  }, []);
-
   /** The editable root that owns `node`, if this toolbar controls it. */
   const getEditorRoot = useCallback(
     (node: Node | null): HTMLElement | null => {
@@ -407,6 +420,43 @@ const Toolbar: FC<ToolbarProps> = ({
     },
     [editorRef]
   );
+
+  /**
+   * A font picked at a collapsed caret becomes the browser's typing style: the DOM only changes
+   * once the user types, so detection can't see it. Remember it while the caret stays put.
+   */
+  const typingStyleRef = useRef<{ node: Node; offset: number; formats: ActiveFormats } | null>(null);
+
+  const run = useCallback<Run>(
+    (command, value) => {
+      if (latest.current.disabled) return;
+      latest.current.onCommand(command, value);
+
+      const key = command === "fontName" ? "fontFamily" : command === "fontSize" ? "fontSize" : null;
+      if (!key || !value) return;
+      const range = getActiveRange();
+      if (!range?.collapsed || !getEditorRoot(range.startContainer)) return;
+      const { startContainer: node, startOffset: offset } = range;
+      const pending = typingStyleRef.current;
+      const formats: ActiveFormats = pending && pending.node === node && pending.offset === offset ? pending.formats : {};
+      formats[key] = key === "fontSize" ? FONT_SIZE_MAP[value] ?? "" : value;
+      typingStyleRef.current = { node, offset, formats };
+      setActiveFormats((prev) => ({ ...prev, ...formats }));
+    },
+    [getEditorRoot]
+  );
+
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  /** Formats at the caret without the pending typing style (what the label falls back to). */
+  const caretFormatsRef = useRef<ActiveFormats>({});
+  /** Runs format detection now instead of after the debounce. */
+  const detectNowRef = useRef<() => void>(() => undefined);
+
+  /**
+   * A menu opened right after the caret moved would otherwise render with the previous caret's
+   * value and update ~100 ms later, so the previously active option visibly changes in place.
+   */
+  const syncBeforeMenuOpens = useCallback(() => detectNowRef.current(), []);
 
   useEffect(() => {
     const detectFormatting = () => {
@@ -423,8 +473,11 @@ const Toolbar: FC<ToolbarProps> = ({
       const style = window.getComputedStyle(element);
       const align = style.textAlign === "start" ? "left" : style.textAlign === "end" ? "right" : style.textAlign;
       const block = element.closest("h1, h2, h3, h4, h5, h6, blockquote, pre, p");
+      const size = Number.parseFloat(style.fontSize);
 
       const next: ActiveFormats = {
+        fontFamily: firstFamily(style.fontFamily),
+        fontSize: Number.isFinite(size) ? `${Math.round(size)}px` : "",
         bold: has("b, strong") || Number(style.fontWeight) >= 600 || style.fontWeight === "bold",
         italic: has("i, em") || style.fontStyle === "italic",
         underline: has('u, [style*="underline"]'),
@@ -439,15 +492,44 @@ const Toolbar: FC<ToolbarProps> = ({
         block: block && root.contains(block) ? block.tagName.toLowerCase() : "p",
       };
 
+      caretFormatsRef.current = { ...next };
+      const pending = typingStyleRef.current;
+      if (pending) {
+        if (range.collapsed && range.startContainer === pending.node && range.startOffset === pending.offset) Object.assign(next, pending.formats);
+        else typingStyleRef.current = null;
+      }
+
       // Same values -> keep the previous object -> React bails out, no re-render.
       setActiveFormats((prev) => (sameFormats(prev, next) ? prev : next));
     };
 
     const onSelectionChange = debounce(detectFormatting, 100);
+    detectNowRef.current = () => {
+      onSelectionChange.cancel();
+      detectFormatting();
+    };
+
+    // The editor (and this toolbar) lost focus: the typing style is gone (the editor drops it too),
+    // so the labels go back to the formats at the caret.
+    const onFocusOut = (event: FocusEvent) => {
+      if (!typingStyleRef.current || !getEditorRoot(event.target as Node)) return;
+      const next = event.relatedTarget as Node | null;
+      if (next && (toolbarRef.current?.contains(next) || getEditorRoot(next))) return;
+      typingStyleRef.current = null;
+      const caret = caretFormatsRef.current;
+      setActiveFormats((prev) => (sameFormats(prev, caret) ? prev : caret));
+      // The last detection may predate the latest keystrokes (it is debounced). Focus moves before
+      // the selection does, so the caret is usually still in the editor here: read it again.
+      detectNowRef.current();
+    };
+
     document.addEventListener("selectionchange", onSelectionChange);
+    document.addEventListener("focusout", onFocusOut);
     return () => {
       onSelectionChange.cancel();
+      detectNowRef.current = () => undefined;
       document.removeEventListener("selectionchange", onSelectionChange);
+      document.removeEventListener("focusout", onFocusOut);
     };
   }, [getEditorRoot]);
 
@@ -588,9 +670,13 @@ const Toolbar: FC<ToolbarProps> = ({
         : ICONS.alignLeft;
 
   const f = activeFormats;
+  const font = describeFont(typeof f.fontFamily === "string" ? f.fontFamily : "");
+  const size = describeSize(typeof f.fontSize === "string" ? f.fontSize : "");
+  const block = describeBlock(typeof f.block === "string" ? f.block : "p");
 
   return (
     <div
+      ref={toolbarRef}
       className={`tc-toolbar ${toolbarClassName ?? "tc-toolbar-frame"}${disabled ? " tc-toolbar-disabled" : ""}`}
       role="toolbar"
       aria-label="Text formatting"
@@ -606,6 +692,9 @@ const Toolbar: FC<ToolbarProps> = ({
           command="fontName"
           options={FONT_FAMILIES}
           onRun={run}
+          value={font.value}
+          display={font.display}
+          onOpen={syncBeforeMenuOpens}
           disabled={disabled}
         />
         <MenuSelect
@@ -615,6 +704,9 @@ const Toolbar: FC<ToolbarProps> = ({
           command="fontSize"
           options={FONT_SIZES}
           onRun={run}
+          value={size.value}
+          display={size.display}
+          onOpen={syncBeforeMenuOpens}
           disabled={disabled}
         />
       </div>
@@ -690,7 +782,18 @@ const Toolbar: FC<ToolbarProps> = ({
       </div>
 
       <div className="tc-group tc-group-block">
-        <BlockSelect value={typeof f.block === "string" ? f.block : "p"} onRun={run} disabled={disabled} />
+        <MenuSelect
+          className="tc-dropdown-block"
+          label="Block style"
+          placeholder="Normal Text"
+          command="formatBlock"
+          options={BLOCK_FORMATS}
+          onRun={run}
+          value={block.value}
+          display={block.display}
+          onOpen={syncBeforeMenuOpens}
+          disabled={disabled}
+        />
       </div>
 
       <div className="tc-group tc-group-symbol">

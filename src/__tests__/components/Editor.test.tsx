@@ -83,7 +83,7 @@ describe("Editor: value and onChange", () => {
     const { editor, onChange } = renderEditor();
     editor.innerHTML = "<strike>old</strike>";
     fireEvent.input(editor);
-    expect(lastHtml(onChange)).toBe("<s>old</s>");
+    expect(lastHtml(onChange)).toBe("<p><s>old</s></p>");
   });
 
   it("follows the OS theme by default and can force light or dark", () => {
@@ -109,6 +109,167 @@ describe("Editor: value and onChange", () => {
     editor.innerHTML = "<p>text</p>";
     fireEvent.input(editor);
     expect(editor).toHaveAttribute("data-empty", "false");
+  });
+});
+
+describe("Editor: block structure", () => {
+  it("starts empty content as one empty paragraph, but reports it as empty", () => {
+    const { editor, onChange } = renderEditor();
+    expect(editor.innerHTML).toBe("<p><br></p>");
+    expect(editor).toHaveAttribute("data-empty", "true");
+
+    editor.querySelector("p")!.textContent = "x";
+    fireEvent.input(editor, { inputType: "insertText" });
+    expect(lastHtml(onChange)).toBe("<p>x</p>");
+
+    // Deleting everything leaves the paragraph; forms must still see an empty value.
+    editor.querySelector("p")!.innerHTML = "<br>";
+    fireEvent.input(editor, { inputType: "deleteContentBackward" });
+    expect(lastHtml(onChange)).toBe("");
+  });
+
+  it("wraps bare top-level text in loaded and incoming values", () => {
+    const { editor, rerender } = renderEditor({ value: "Line one<p>Line two</p>" });
+    expect(editor.innerHTML).toBe("<p>Line one</p><p>Line two</p>");
+    rerender(<Editor value="plain <b>bold</b>" onChange={jest.fn()} />);
+    expect(editor.innerHTML).toBe("<p>plain <b>bold</b></p>");
+  });
+
+  it("wraps the line being typed when it is top-level, keeping the caret", () => {
+    const { editor, onChange } = renderEditor({ value: "<p>a</p>" });
+    editor.innerHTML = "";
+    const text = editor.appendChild(document.createTextNode("Line one"));
+    const caret = document.createRange();
+    caret.setStart(text, 4);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(caret);
+
+    fireEvent.input(editor, { inputType: "insertText" });
+    expect(lastHtml(onChange)).toBe("<p>Line one</p>");
+    const range = window.getSelection()!.getRangeAt(0);
+    expect(range.startContainer).toBe(text);
+    expect(range.startOffset).toBe(4);
+  });
+});
+
+describe("Editor: typing style at a collapsed caret", () => {
+  const caretAtEnd = (node: Node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    range.collapse(false);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  };
+
+  const type = (editor: HTMLElement, data: string) => {
+    const event = new InputEvent("beforeinput", { inputType: "insertText", data, bubbles: true, cancelable: true });
+    editor.dispatchEvent(event);
+    return event;
+  };
+
+  const pick = (menu: string, option: RegExp) => {
+    fireEvent.click(screen.getByRole("button", { name: menu }));
+    fireEvent.click(screen.getByRole("button", { name: option }));
+  };
+
+  it("types the picked size as a px span, never a <font>", () => {
+    const execCommand = jest.fn(() => true);
+    const { editor, onChange } = renderEditor({ value: "<p>plain line</p>" });
+    caretAtEnd(editor.querySelector("p")!.firstChild!);
+    Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true });
+    try {
+      pick("Font size", /^Huge/);
+      // Nothing to style yet: no execCommand (which would leave a <font size="7"> typing style).
+      expect(execCommand).not.toHaveBeenCalledWith("fontSize", expect.anything(), expect.anything());
+      expect(onChange).not.toHaveBeenCalled();
+    } finally {
+      delete (document as { execCommand?: unknown }).execCommand;
+    }
+
+    const event = type(editor, "a");
+    expect(event.defaultPrevented).toBe(true);
+    expect(lastHtml(onChange)).toBe('<p>plain line<span style="font-size: 48px;">a</span></p>');
+
+    // The caret is inside the new span, so the next keystrokes continue in it.
+    const caret = window.getSelection()!.getRangeAt(0);
+    expect(caret.startContainer.parentElement).toBe(editor.querySelector("span"));
+    expect(caret.startOffset).toBe(1);
+  });
+
+  it("uses the menu px values (Small is 14px) and combines font, size and colors", () => {
+    const { editor, onChange } = renderEditor({ value: "<p>x</p>" });
+    caretAtEnd(editor.querySelector("p")!.firstChild!);
+    pick("Font size", /^Small/);
+    pick("Font family", /^Georgia/);
+    const color = screen.getByLabelText("Text color");
+    fireEvent.change(color, { target: { value: "#ff0000" } });
+    const highlight = screen.getByLabelText("Highlight color");
+    fireEvent.change(highlight, { target: { value: "#ffff00" } });
+
+    type(editor, "b");
+    const span = editor.querySelector("span")!;
+    expect(span.style.fontSize).toBe("14px");
+    expect(span.style.fontFamily).toBe("Georgia");
+    expect(span.style.color).toBe("rgb(255, 0, 0)");
+    expect(span.style.backgroundColor).toBe("rgb(255, 255, 0)");
+    expect(lastHtml(onChange)).not.toContain("<font");
+  });
+
+  it("drops the typing style when the caret moves or the editor loses focus", () => {
+    const { editor } = renderEditor({ value: "<p>one</p><p>two</p>" });
+    const [one, two] = Array.from(editor.querySelectorAll("p"));
+
+    caretAtEnd(one.firstChild!);
+    pick("Font size", /^Huge/);
+    caretAtEnd(two.firstChild!);
+    fireEvent(document, new Event("selectionchange"));
+    expect(type(editor, "a").defaultPrevented).toBe(false);
+
+    caretAtEnd(one.firstChild!);
+    pick("Font size", /^Huge/);
+    fireEvent.blur(editor, { relatedTarget: document.body });
+    expect(type(editor, "a").defaultPrevented).toBe(false);
+    expect(editor.querySelector("span")).toBeNull();
+  });
+
+  it("keeps the typing style while focus is in a toolbar control", () => {
+    const { editor } = renderEditor({ value: "<p>one</p>" });
+    caretAtEnd(editor.querySelector("p")!.firstChild!);
+    pick("Font size", /^Large/);
+    fireEvent.blur(editor, { relatedTarget: screen.getByLabelText("Text color") });
+    expect(type(editor, "a").defaultPrevented).toBe(true);
+    expect(editor.querySelector("span")?.style.fontSize).toBe("24px");
+  });
+
+  it("still styles a selection with the browser command and converts any <font> it leaves", () => {
+    const { editor, onChange } = renderEditor({ value: "<p>word</p>" });
+    selectContents(editor.querySelector("p")!.firstChild!);
+    const execCommand = jest.fn((command: string) => {
+      if (command !== "fontSize") return true;
+      const p = editor.querySelector("p")!;
+      p.innerHTML = '<font size="2">word</font>';
+      return true;
+    });
+    Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true });
+    try {
+      pick("Font size", /^Small/);
+    } finally {
+      delete (document as { execCommand?: unknown }).execCommand;
+    }
+    expect(execCommand).toHaveBeenCalledWith("fontSize", false, "2");
+    expect(lastHtml(onChange)).toBe('<p><span style="font-size: 14px;">word</span></p>');
+  });
+
+  it("converts a <font> the browser's typing style puts around the caret while typing", () => {
+    const { editor, onChange } = renderEditor({ value: "<p>a</p>" });
+    editor.querySelector("p")!.innerHTML = 'a<font color="#ff0000">b</font>';
+    const typed = editor.querySelector("font")!.firstChild!;
+    caretAtEnd(typed);
+    fireEvent.input(editor, { inputType: "insertText" });
+    expect(lastHtml(onChange)).toBe('<p>a<span style="color: rgb(255, 0, 0);">b</span></p>');
+    const caret = window.getSelection()!.getRangeAt(0);
+    expect(caret.startContainer).toBe(typed); // caret kept in the moved text node
+    expect(caret.startOffset).toBe(1);
   });
 });
 
@@ -252,7 +413,7 @@ describe("Editor: images", () => {
         [pngFile()]
       ),
     });
-    expect(lastHtml(onChange)).toBe("Hello <b>Word</b>");
+    expect(lastHtml(onChange)).toBe("<p>Hello <b>Word</b></p>");
   });
 
   it("cleans pasted HTML so it looks like typed content (clean mode is the default)", () => {
@@ -274,7 +435,7 @@ describe("Editor: images", () => {
     const { editor, onChange } = renderEditor({ pasteMode: "plain" });
     selectContents(editor, true);
     fireEvent.paste(editor, { clipboardData: clipboard({ "text/html": "<h1><b>Big</b></h1>", "text/plain": "Big" }) });
-    expect(lastHtml(onChange)).toBe("Big");
+    expect(lastHtml(onChange)).toBe("<p>Big</p>");
   });
 
   it("turns multi-line plain text into paragraphs", () => {

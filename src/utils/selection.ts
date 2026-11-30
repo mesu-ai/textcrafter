@@ -40,6 +40,48 @@ export const placeCaretAtEnd = (root: HTMLElement): Range => {
   return range;
 };
 
+/**
+ * Run a DOM mutation inside `root` without losing the caret. Moving a node (wrapping, unwrapping,
+ * replacing a tag) resets any selection inside it to its old parent, so the boundaries are saved
+ * and put back. `mutate` may return the elements it replaced (old -> new), so a boundary that sat
+ * directly in a replaced element follows it. Nothing is restored when the selection was not in `root`.
+ */
+export const preserveSelection = (root: HTMLElement, mutate: () => Map<Node, Node> | void): void => {
+  const selection = typeof window === "undefined" ? null : window.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+  if (!selection || !range || !isNodeInside(root, range.commonAncestorContainer)) {
+    mutate();
+    return;
+  }
+  const { startContainer, startOffset, endContainer, endOffset } = range;
+  const replaced = mutate();
+  const start = replaced?.get(startContainer) ?? startContainer;
+  const end = replaced?.get(endContainer) ?? endContainer;
+  if (!isNodeInside(root, start) || !isNodeInside(root, end)) return;
+
+  const live = selection.rangeCount ? selection.getRangeAt(0) : null;
+  if (
+    live &&
+    live.startContainer === start &&
+    live.startOffset === startOffset &&
+    live.endContainer === end &&
+    live.endOffset === endOffset
+  ) {
+    return; // untouched: don't fire a needless selectionchange
+  }
+  try {
+    const restored = document.createRange();
+    restored.setStart(start, Math.min(startOffset, maxOffset(start)));
+    restored.setEnd(end, Math.min(endOffset, maxOffset(end)));
+    selectRange(restored);
+  } catch {
+    // Boundaries no longer valid: leave the browser's selection as is.
+  }
+};
+
+const maxOffset = (node: Node) =>
+  node.nodeType === Node.TEXT_NODE || node.nodeType === Node.COMMENT_NODE ? (node as CharacterData).length : node.childNodes.length;
+
 export const toElement = (node: Node | null): Element | null => {
   if (!node) return null;
   return node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;

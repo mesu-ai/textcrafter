@@ -3,11 +3,12 @@
  * presentational markup such as <font color/face/size> and <strike>. These helpers rewrite it
  * to standard HTML (<span style="..."> and <s>) so the output is valid HTML5.
  */
+import { preserveSelection } from "./selection";
 
 /** Legacy <font size="1..7"> values mapped to CSS sizes. */
 export const FONT_SIZE_MAP: Record<string, string> = {
   "1": "10px",
-  "2": "13px",
+  "2": "14px",
   "3": "16px",
   "4": "18px",
   "5": "24px",
@@ -32,7 +33,8 @@ const replaceElement = (oldEl: Element, newEl: Element) => {
   oldEl.replaceWith(newEl);
 };
 
-const convertFont = (font: HTMLElement) => {
+/** Returns the <span> that replaced the <font>, or null when the <font> was only unwrapped. */
+const convertFont = (font: HTMLElement): HTMLElement | null => {
   const face = font.getAttribute("face");
   const size = font.getAttribute("size");
   const color = font.getAttribute("color");
@@ -43,7 +45,7 @@ const convertFont = (font: HTMLElement) => {
     const parent = font.parentNode;
     while (font.firstChild) parent?.insertBefore(font.firstChild, font);
     font.remove();
-    return;
+    return null;
   }
 
   const span = document.createElement("span");
@@ -52,6 +54,7 @@ const convertFont = (font: HTMLElement) => {
   if (size && FONT_SIZE_MAP[size]) span.style.fontSize = FONT_SIZE_MAP[size];
   if (color) span.style.color = color;
   replaceElement(font, span);
+  return span;
 };
 
 /**
@@ -80,48 +83,45 @@ export const stripTransparentBackgrounds = (root: HTMLElement) => {
   );
   if (!targets.length) return;
 
-  const selection = root.ownerDocument.getSelection();
-  const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-  const saved = range && ([range.startContainer, range.startOffset, range.endContainer, range.endOffset] as const);
-
-  targets.forEach((el) => {
-    el.style.removeProperty("background-color");
-    if (!el.getAttribute("style")?.trim()) el.removeAttribute("style");
-    if (el.localName === "span" && el.attributes.length === 0) el.replaceWith(...Array.from(el.childNodes));
+  preserveSelection(root, () => {
+    targets.forEach((el) => {
+      el.style.removeProperty("background-color");
+      if (!el.getAttribute("style")?.trim()) el.removeAttribute("style");
+      if (el.localName === "span" && el.attributes.length === 0) el.replaceWith(...Array.from(el.childNodes));
+    });
   });
-
-  if (!saved || !selection || !saved[0].isConnected || !saved[2].isConnected) return;
-  try {
-    const restored = root.ownerDocument.createRange();
-    restored.setStart(saved[0], saved[1]);
-    restored.setEnd(saved[2], saved[3]);
-    selection.removeAllRanges();
-    selection.addRange(restored);
-  } catch {
-    // Offsets no longer valid: leave the browser's selection as is.
-  }
 };
 
 /**
- * Rewrite deprecated markup inside `root` in place.
+ * Rewrite deprecated markup inside `root` in place, keeping the caret where it was (this also
+ * runs while the user types, e.g. when the browser's typing style produced a <font>).
  * Returns true if anything changed.
  */
 export const normalizeDeprecatedMarkup = (root: HTMLElement): boolean => {
   let changed = false;
 
-  root.querySelectorAll<HTMLElement>("font").forEach((font) => {
-    convertFont(font);
+  const fonts = root.querySelectorAll<HTMLElement>("font");
+  const strikes = root.querySelectorAll("strike");
+  if (fonts.length || strikes.length) {
     changed = true;
-  });
+    preserveSelection(root, () => {
+      const replaced = new Map<Node, Node>();
+      fonts.forEach((font) => {
+        const span = convertFont(font);
+        if (span) replaced.set(font, span);
+      });
+      strikes.forEach((strike) => {
+        const s = document.createElement("s");
+        replaceElement(strike, s);
+        replaced.set(strike, s);
+      });
+      return replaced;
+    });
+  }
 
   // Versions up to 2.0 leaked their editor-only "selected" class into saved image markup.
   root.querySelectorAll(".image-container.selected").forEach((image) => {
     image.classList.remove("selected");
-    changed = true;
-  });
-
-  root.querySelectorAll("strike").forEach((strike) => {
-    replaceElement(strike, document.createElement("s"));
     changed = true;
   });
 

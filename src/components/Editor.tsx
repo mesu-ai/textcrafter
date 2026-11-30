@@ -28,7 +28,8 @@ import {
 import { escapeHtml, normalizeLinkUrl, sanitizeUrl } from "../utils/sanitize";
 import { PasteMode, cleanPastedHTML, textToHTML } from "../utils/paste";
 import { IMAGE_CONTAINER_CLASS, listItemStyle, listStyle } from "../utils/constant";
-import { ensureResponsiveImages, normalizeDeprecatedMarkup, stripTransparentBackgrounds } from "../utils/normalize";
+import { FONT_SIZE_MAP, ensureResponsiveImages, normalizeDeprecatedMarkup, stripTransparentBackgrounds } from "../utils/normalize";
+import { ensureBlockAtCaret, ensureBlockStructure, isEmptyPlaceholder } from "../utils/blocks";
 import { addColumn, addRow, deleteTable, removeColumn, removeRow } from "../utils/table";
 import { useIsomorphicLayoutEffect } from "../utils/useIsomorphicLayoutEffect";
 
@@ -70,6 +71,39 @@ const EMPTY_CHECK_MAX_LENGTH = 100;
 
 /** Commands that must produce CSS (<span style>) instead of deprecated <font> tags. */
 const STYLE_WITH_CSS_COMMANDS = new Set(["foreColor", "hiliteColor", "backColor", "fontName", "fontSize"]);
+
+/** CSS property each style command sets; used for the typing style at a collapsed caret. */
+const TYPING_STYLE_PROPERTY: Record<string, string> = {
+  fontName: "font-family",
+  fontSize: "font-size",
+  foreColor: "color",
+  hiliteColor: "background-color",
+  backColor: "background-color",
+};
+
+/** Marks the span inserted for a typing style until the caret has been moved into it. */
+const TYPING_MARK = "data-tc-typing";
+
+/**
+ * The CSS declaration a style command stands for, or null if the value is not valid CSS.
+ * Font sizes arrive as the menu's 1-7 keys and become the px size shown in the menu.
+ */
+const typingDeclaration = (command: string, value?: string): [string, string] | null => {
+  const property = TYPING_STYLE_PROPERTY[command];
+  if (!property || !value || typeof document === "undefined") return null;
+  const cssValue = command === "fontSize" ? FONT_SIZE_MAP[value] ?? (/^\d+(\.\d+)?px$/.test(value) ? value : "") : value;
+  const probe = document.createElement("span").style;
+  probe.setProperty(property, cssValue);
+  const parsed = probe.getPropertyValue(property);
+  return parsed ? [property, parsed] : null;
+};
+
+/** A style picked at a collapsed caret; applied to the text typed next at that exact position. */
+interface TypingStyle {
+  node: Node;
+  offset: number;
+  declarations: Record<string, string>;
+}
 
 
 /** `document.execCommand` is deprecated and missing in some environments (jsdom/SSR); never let it throw. */
@@ -179,12 +213,22 @@ const restoreStyles = (root: HTMLElement) => {
 
 const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes("Files");
 
-/** Toggle `data-empty` (drives the placeholder) without touching the DOM when nothing changed. */
-const updateEmptyState = (editor: HTMLElement, html: string) => {
+/**
+ * Toggle `data-empty` (drives the placeholder) without touching the DOM when nothing changed.
+ * Returns whether the content is empty (no text, image, table, rule or list item).
+ */
+const updateEmptyState = (editor: HTMLElement, html: string): boolean => {
   const empty =
     html.length < EMPTY_CHECK_MAX_LENGTH && !editor.textContent?.trim() && !editor.querySelector("img, table, hr, li");
   const next = String(empty);
   if (editor.getAttribute("data-empty") !== next) editor.setAttribute("data-empty", next);
+  return empty;
+};
+
+/** Block-structure and deprecated-markup cleanup after commands, paste and drops (keeps the caret). */
+const normalizeContent = (editor: HTMLElement) => {
+  normalizeDeprecatedMarkup(editor);
+  ensureBlockStructure(editor);
 };
 
 interface LatestProps {
@@ -230,6 +274,8 @@ const EditorView = memo(function EditorView({
   const selectedImageRef = useRef<HTMLElement | null>(null);
   const dragDepthRef = useRef(0);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const typingStyleRef = useRef<TypingStyle | null>(null);
 
   const emitChange = useCallback(() => {
     const editor = contentRef.current;
@@ -239,15 +285,22 @@ const EditorView = memo(function EditorView({
     selected?.classList.remove(SELECTED);
     const html = editor.innerHTML;
     selected?.classList.add(SELECTED);
-    updateEmptyState(editor, html);
-    if (html === lastHtmlRef.current) return;
-    lastHtmlRef.current = html;
-    latest.current.onChange(html);
+    // An empty editor still holds a paragraph for the caret (<p><br></p>); report it as "" so
+    // "required" checks in forms keep treating it as empty.
+    const output = updateEmptyState(editor, html) ? "" : html;
+    if (output === lastHtmlRef.current) return;
+    lastHtmlRef.current = output;
+    latest.current.onChange(output);
   }, [contentRef, lastHtmlRef, latest]);
 
   const saveSelection = useCallback(() => {
     const range = getSelectionRangeIn(contentRef.current);
     if (range) savedRangeRef.current = range.cloneRange();
+    // A typing style belongs to one caret position; moving the caret inside the editor drops it.
+    const pending = typingStyleRef.current;
+    if (pending && range && !(range.collapsed && range.startContainer === pending.node && range.startOffset === pending.offset)) {
+      typingStyleRef.current = null;
+    }
   }, [contentRef]);
 
   // Remember the selection while it is inside this editor. `selectionchange` is async, so it is
@@ -305,6 +358,8 @@ const EditorView = memo(function EditorView({
         return;
       }
 
+      // Like the native command, replace the empty-editor placeholder instead of adding after it.
+      if (isEmptyPlaceholder(editor)) editor.textContent = "";
       const range = getSelectionRangeIn(editor) ?? placeCaretAtEnd(editor);
       range.deleteContents();
       const fragment = range.createContextualFragment(html);
@@ -314,6 +369,57 @@ const EditorView = memo(function EditorView({
     },
     [contentRef]
   );
+
+  /**
+   * Insert typed text wrapped in the pending typing style: `<span style="font-size: 48px;">a</span>`,
+   * then leave the caret at the end of that text, so the following keystrokes land in the same span.
+   * Goes through insertHTML, so it is one native undo step like any typed character.
+   */
+  const insertStyledText = useCallback(
+    (text: string, declarations: Record<string, string>) => {
+      const editor = contentRef.current;
+      if (!editor) return;
+      const span = document.createElement("span");
+      Object.entries(declarations).forEach(([property, value]) => span.style.setProperty(property, value));
+      span.setAttribute(TYPING_MARK, "");
+      // A trailing space alone would collapse (the caret would not move); browsers type it as &nbsp; too.
+      span.textContent = text.replace(/ $/, "\u00a0");
+      insertHTML(span.outerHTML);
+
+      const inserted = editor.querySelector<HTMLElement>(`[${TYPING_MARK}]`);
+      if (!inserted) return;
+      inserted.removeAttribute(TYPING_MARK);
+      const textNode = inserted.lastChild;
+      if (textNode) {
+        const caret = document.createRange();
+        caret.setStart(textNode, textNode.nodeType === Node.TEXT_NODE ? (textNode as Text).length : textNode.childNodes.length);
+        caret.collapse(true);
+        selectRange(caret);
+      }
+    },
+    [contentRef, insertHTML]
+  );
+
+  // A style picked at a collapsed caret (font, size, colors) is applied to the next typed text here,
+  // instead of the browser's typing style: that one produces <font size="7"> with legacy sizes.
+  useEffect(() => {
+    const editor = contentRef.current;
+    if (!editor) return;
+    const onBeforeInput = (event: InputEvent) => {
+      const pending = typingStyleRef.current;
+      if (!pending) return;
+      typingStyleRef.current = null; // any input consumes it (or makes it stale)
+      if (event.inputType !== "insertText" || !event.data || event.isComposing || !latest.current.isEditable) return;
+      const range = getSelectionRangeIn(editor);
+      if (!range || !range.collapsed || range.startContainer !== pending.node || range.startOffset !== pending.offset) return;
+      event.preventDefault(); // no `input` event follows, so normalize and emit here
+      insertStyledText(event.data, pending.declarations);
+      ensureBlockAtCaret(editor, getSelectionRangeIn(editor));
+      emitChange();
+    };
+    editor.addEventListener("beforeinput", onBeforeInput);
+    return () => editor.removeEventListener("beforeinput", onBeforeInput);
+  }, [contentRef, emitChange, insertStyledText, latest]);
 
   const insertLink = useCallback(
     (raw: string) => {
@@ -370,6 +476,21 @@ const EditorView = memo(function EditorView({
       if (!editor || !latest.current.isEditable) return;
       const range = restoreSelection();
 
+      // Font/size/color at a collapsed caret: nothing to style yet. Remember it for the next typed
+      // text (see onBeforeInput); several picks at the same caret combine.
+      if (STYLE_WITH_CSS_COMMANDS.has(command) && range.collapsed) {
+        const declaration = typingDeclaration(command, value);
+        if (!declaration) return;
+        const pending = typingStyleRef.current;
+        const samePlace = pending && pending.node === range.startContainer && pending.offset === range.startOffset;
+        typingStyleRef.current = {
+          node: range.startContainer,
+          offset: range.startOffset,
+          declarations: { ...(samePlace ? pending.declarations : {}), [declaration[0]]: declaration[1] },
+        };
+        return;
+      }
+
       switch (command) {
         case "createLink":
           if (value) insertLink(value);
@@ -411,7 +532,7 @@ const EditorView = memo(function EditorView({
           }
       }
 
-      normalizeDeprecatedMarkup(editor);
+      normalizeContent(editor);
       if (command === "insertHTML") ensureResponsiveImages(editor);
       emitChange();
     },
@@ -444,6 +565,7 @@ const EditorView = memo(function EditorView({
       restoreSelection(target);
       insertHTML(html);
       ensureResponsiveImages(editor);
+      ensureBlockStructure(editor);
       emitChange();
     },
     [contentRef, emitChange, insertHTML, latest, restoreSelection]
@@ -464,6 +586,7 @@ const EditorView = memo(function EditorView({
       restoreSelection();
       insertHTML(buildImageHTML(src, "image"));
       ensureResponsiveImages(editor);
+      ensureBlockStructure(editor);
       emitChange();
     },
     [contentRef, emitChange, insertHTML, latest, restoreSelection]
@@ -569,17 +692,26 @@ const EditorView = memo(function EditorView({
     } else {
       insertPlainText(text);
     }
-    normalizeDeprecatedMarkup(editor);
+    normalizeContent(editor);
     emitChange();
   };
 
   const handleInput = (event: FormEvent<HTMLDivElement>) => {
     const editor = contentRef.current;
     if (!editor) return;
-    // Typing can't create <font>/<strike>; only paste, drop, browser formatting and undo can.
-    // Skipping the scan for plain typing keeps keystrokes O(1) in DOM queries.
     const inputType = (event.nativeEvent as InputEvent).inputType;
-    if (!inputType || /^(insertFrom|format|history)/.test(inputType)) normalizeDeprecatedMarkup(editor);
+    if (!inputType || /^(insertFrom|format|history)/.test(inputType)) {
+      // Paste, drop, browser formatting and undo can bring in any markup: full cleanup.
+      normalizeContent(editor);
+    } else {
+      // Plain typing: only look at the caret (ancestor walks, no document queries), so keystrokes
+      // stay O(1) in DOM queries. A browser typing style can still put a <font> around the caret,
+      // and typing into an emptied editor creates a bare top-level line.
+      const range = getSelectionRangeIn(editor);
+      const font = toElement(range?.startContainer ?? null)?.closest("font");
+      if (font && editor.contains(font)) normalizeDeprecatedMarkup(editor);
+      ensureBlockAtCaret(editor, range);
+    }
     emitChange();
   };
 
@@ -691,6 +823,7 @@ const EditorView = memo(function EditorView({
 
   return (
     <div
+      ref={rootRef}
       className={`textcrafter${isEditable ? " tc-editable" : ""} ${editorClassName ?? "tc-frame"}`}
       data-textcrafter-theme={theme === "system" ? undefined : theme}
       onMouseDownCapture={saveSelection}
@@ -731,10 +864,13 @@ const EditorView = memo(function EditorView({
         onKeyDown={handleKeyDown}
         onPointerDown={handlePointerDown}
         onFocus={applyParagraphSeparator}
-        onBlur={() => {
+        onBlur={(event) => {
           restoreParagraphSeparator();
           saveSelection();
           clearImageSelection();
+          // Focus moving to a toolbar control (e.g. a color picker) keeps the typing style; leaving
+          // the editor drops it.
+          if (!rootRef.current?.contains(event.relatedTarget as Node | null)) typingStyleRef.current = null;
         }}
       />
     </div>
@@ -778,8 +914,10 @@ const Editor: FC<EditorProps> = ({
       editor.innerHTML = html;
       normalizeDeprecatedMarkup(editor); // upgrade legacy <font>/<strike> content
     }
+    // Empty -> <p><br></p>, bare top-level text -> <p>. Not emitted: loading content isn't an edit.
+    ensureBlockStructure(editor);
     lastHtmlRef.current = value;
-    updateEmptyState(editor, html);
+    updateEmptyState(editor, editor.innerHTML);
   }, [value]);
 
   return (

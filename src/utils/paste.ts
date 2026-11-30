@@ -17,6 +17,7 @@
  *            ids, Office tags, scripts, event handlers, unsafe URLs, local-file images.
  */
 import { IMAGE_CONTAINER_CLASS, customTable, listItemStyle, listStyle, tableCell, tableHeaderCell } from "./constant";
+import { FONT_SIZE_MAP } from "./normalize";
 import { sanitizeUrl } from "./sanitize";
 import { TABLE_WRAPPER_CLASS } from "./table";
 
@@ -139,8 +140,6 @@ const readBackground = (styles: Record<string, string>): string | undefined => {
   return readColor(token);
 };
 
-const LEGACY_FONT_SIZES: Record<string, string> = { "1": "10px", "2": "13px", "3": "16px", "4": "18px", "5": "24px", "6": "32px", "7": "48px" };
-
 const elementFormats = (el: Element, styles: Record<string, string>, ctx: Ctx): Formats => {
   const tag = el.localName;
   const f: Formats = {};
@@ -157,7 +156,7 @@ const elementFormats = (el: Element, styles: Record<string, string>, ctx: Ctx): 
     if (color !== undefined) f.color = color;
     if (ctx.mode === "keep") {
       const face = el.getAttribute("face");
-      const size = LEGACY_FONT_SIZES[el.getAttribute("size") ?? ""];
+      const size = FONT_SIZE_MAP[el.getAttribute("size") ?? ""];
       if (face) f.font = face;
       if (size) f.size = size;
     }

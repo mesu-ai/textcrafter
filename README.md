@@ -222,7 +222,7 @@ export default App;
 | Prop | Type | Default | Description |
 | --- | --- | --- | --- |
 | `value` | `string` | — | HTML content (controlled). |
-| `onChange` | `(html: string) => void` | — | Called with the new HTML after every change. |
+| `onChange` | `(html: string) => void` | — | Called with the new HTML after every change. Every line is a block (`<p>`, heading, list, ...). An empty editor reports `""`, so a required-field check like `z.string().min(1)` treats it as empty. |
 | `isEditable` | `boolean` | `true` | `false` makes the editor read-only and disables the toolbar. |
 | `placeholder` | `string` | — | Text shown while the editor is empty. |
 | `theme` | `"system" \| "light" \| "dark"` | `"system"` | `"system"` follows the OS. Pass `"light"`/`"dark"` when your app has its own theme toggle. |
@@ -235,14 +235,14 @@ export default App;
 
 ### Toolbar features
 
-- **Font Family / Size**: Arial, Courier New, Georgia, Tahoma, Times New Roman, Verdana; sizes Tiny (10px) to Huge (48px).
+- **Font Family / Size**: Arial, Courier New, Georgia, Tahoma, Times New Roman, Verdana; sizes Tiny 10px, Small 14px, Regular 16px, Medium 18px, Large 24px, Extra Large 32px, Huge 48px. Like the alignment button, both menus show the font and size at the caret (a font or size not in the menu, such as pasted Calibri, is shown by its own name or px value).
 - **Text Formatting**: Bold, italic, underline, strikethrough, clear formatting, text & highlight color.
 - **Text Alignment**: Left, center, right, justify.
 - **Lists**: Bulleted and numbered lists.
-- **Tables**: Pick a size from the grid. Add/remove rows and columns next to the cell your caret is in, or delete the table.
+- **Tables**: Pick a size from the grid. Insert or delete rows and columns next to the cell your caret is in (Insert Row adds below, Insert Column adds to the right), or delete the table.
 - **Links**: Select text and add a link (typing `example.com` becomes `https://example.com`). With the caret inside a link, the same button edits it.
 - **Images**: Upload, paste, drag and drop, or insert by URL. Click an image to select it; drag the corner handle to resize, press Delete/Backspace or the "remove" badge to delete.
-- **Blocks & Symbols**: Headings, blockquote, code block, common symbols and emoji.
+- **Blocks & Symbols**: Normal text, headings 1–3, blockquote and code block from a menu that shows the block at the caret; common symbols and emoji.
 
 ### Security note
 
