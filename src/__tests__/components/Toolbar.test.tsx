@@ -24,18 +24,28 @@ describe("Toolbar", () => {
   it("keeps editor focus by preventing mousedown on buttons only", () => {
     render(<Toolbar onCommand={onCommand} />);
     expect(fireEvent.mouseDown(screen.getByRole("button", { name: "Bold" }))).toBe(false);
-    expect(fireEvent.mouseDown(screen.getByRole("combobox", { name: "Font family" }))).toBe(true);
+    expect(fireEvent.mouseDown(screen.getByRole("button", { name: "Font family" }))).toBe(false);
+    expect(fireEvent.mouseDown(screen.getByRole("combobox", { name: "Block style" }))).toBe(true);
   });
 
-  it("applies font family and size and resets the select", () => {
+  it("applies font family and size from menus, closing them after each pick", () => {
     render(<Toolbar onCommand={onCommand} />);
-    const font = screen.getByRole("combobox", { name: "Font family" }) as HTMLSelectElement;
-    fireEvent.change(font, { target: { value: "Arial" } });
+    const font = screen.getByRole("button", { name: "Font family" });
+    fireEvent.click(font);
+    const arial = screen.getByRole("button", { name: "Arial" });
+    expect(arial).toHaveStyle({ fontFamily: "Arial" });
+    fireEvent.click(arial);
     expect(onCommand).toHaveBeenCalledWith("fontName", "Arial");
-    expect(font.value).toBe("");
+    expect(font).toHaveAttribute("aria-expanded", "false");
 
-    fireEvent.change(screen.getByRole("combobox", { name: "Font size" }), { target: { value: "5" } });
-    expect(onCommand).toHaveBeenCalledWith("fontSize", "5");
+    // The same value can be applied again.
+    fireEvent.click(font);
+    fireEvent.click(screen.getByRole("button", { name: "Arial" }));
+    expect(onCommand).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Font size" }));
+    fireEvent.click(screen.getByRole("button", { name: /Large 24px/ }));
+    expect(onCommand).toHaveBeenLastCalledWith("fontSize", "5");
   });
 
   it("applies block formats", () => {
@@ -115,7 +125,7 @@ describe("Toolbar", () => {
   it("does nothing when disabled", () => {
     render(<Toolbar onCommand={onCommand} disabled />);
     fireEvent.click(screen.getByRole("button", { name: "Bold" }));
-    fireEvent.change(screen.getByRole("combobox", { name: "Font family" }), { target: { value: "Arial" } });
+    expect(screen.getByRole("button", { name: "Font family" })).toBeDisabled();
     expect(onCommand).not.toHaveBeenCalled();
   });
 

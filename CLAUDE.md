@@ -43,7 +43,7 @@ The editor works directly on a `contentEditable` div. It has no document model, 
 - **Render performance is a tested contract** ([src/__tests__/components/renders.test.tsx](src/__tests__/components/renders.test.tsx)). `Editor` is a thin controlled shell. It syncs `value` and stores the latest props in a `latest` ref, updated in a layout effect, never during render. The UI lives in the memoized `EditorView`, which receives only stable props, so typing never re-renders it or the Toolbar.
   - Never pass `value`, `onChange` or other consumer callbacks as props into `EditorView` or `Toolbar`. Read them from `latest.current` at call time.
   - In Toolbar, keep input state local to the component that owns it (`LinkPanel`, `ImagePanel`, `ColorPicker`).
-  - Hoist icons and style objects to module level, and keep callbacks stable, so `memo` children (`ToolButton`, `ActionSelect`, `Dropdown`) bail out.
+  - Hoist icons and style objects to module level, and keep callbacks stable, so `memo` children (`ToolButton`, `MenuSelect`, `Dropdown`) bail out.
   - Every component has a `TextCrafter*` `displayName`. The names survive minification, so they show up in React DevTools and in render tracking.
 - **Per-keystroke work must stay small.** `handleInput` runs `normalizeDeprecatedMarkup` only for `insertFrom*`, `format*` and `history*` input types. `emitChange` serializes `innerHTML` exactly once. Avoid DOM writes and whole-document queries on that path.
 - **No ids / global queries.** Several editors can be on one page. All DOM access is through refs or is scoped to the editor root (`contentRef`). Toolbar receives `editorRef` to scope format detection. Never add `document.getElementById` or `document.querySelector` lookups for editor elements.
