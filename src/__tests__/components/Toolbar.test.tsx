@@ -1,6 +1,7 @@
 import React from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import Toolbar from "../../components/Toolbar";
+import { createTableHTML } from "../../utils/table";
 
 describe("Toolbar", () => {
   const onCommand = jest.fn();
@@ -25,7 +26,8 @@ describe("Toolbar", () => {
     render(<Toolbar onCommand={onCommand} />);
     expect(fireEvent.mouseDown(screen.getByRole("button", { name: "Bold" }))).toBe(false);
     expect(fireEvent.mouseDown(screen.getByRole("button", { name: "Font family" }))).toBe(false);
-    expect(fireEvent.mouseDown(screen.getByRole("combobox", { name: "Block style" }))).toBe(true);
+    expect(fireEvent.mouseDown(screen.getByRole("button", { name: "Block style" }))).toBe(false);
+    expect(fireEvent.mouseDown(screen.getByLabelText("Text color"))).toBe(true);
   });
 
   it("applies font family and size from menus, closing them after each pick", () => {
@@ -48,10 +50,130 @@ describe("Toolbar", () => {
     expect(onCommand).toHaveBeenLastCalledWith("fontSize", "5");
   });
 
-  it("applies block formats", () => {
+  it("applies block formats from the menu", () => {
     render(<Toolbar onCommand={onCommand} />);
-    fireEvent.change(screen.getByRole("combobox", { name: "Block style" }), { target: { value: "h2" } });
+    const block = screen.getByRole("button", { name: "Block style" });
+    expect(block).toHaveTextContent("Normal Text");
+    fireEvent.click(block);
+    fireEvent.click(screen.getByRole("button", { name: "Heading 2" }));
     expect(onCommand).toHaveBeenCalledWith("formatBlock", "h2");
+    expect(block).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("offers Small as 14px", () => {
+    render(<Toolbar onCommand={onCommand} />);
+    fireEvent.click(screen.getByRole("button", { name: "Font size" }));
+    fireEvent.click(screen.getByRole("button", { name: /Small 14px/ }));
+    expect(onCommand).toHaveBeenCalledWith("fontSize", "2");
+  });
+
+  describe("menus follow the caret", () => {
+    const placeCaret = (node: Node, offset: number) => {
+      const range = document.createRange();
+      range.setStart(node, offset);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      fireEvent(document, new Event("selectionchange"));
+    };
+
+    const renderWithEditor = (content: React.ReactNode) => {
+      const editorRef = { current: null as HTMLElement | null };
+      const view = render(
+        <>
+          <div ref={(el) => { editorRef.current = el; }} contentEditable suppressContentEditableWarning>
+            {content}
+          </div>
+          <Toolbar onCommand={onCommand} editorRef={editorRef} />
+        </>
+      );
+      return {
+        ...view,
+        font: screen.getByRole("button", { name: "Font family" }),
+        size: screen.getByRole("button", { name: "Font size" }),
+        block: screen.getByRole("button", { name: "Block style" }),
+      };
+    };
+
+    it("shows the font, size and block at the caret and highlights them in the menus", async () => {
+      const { container, font, size, block } = renderWithEditor(
+        <>
+          <h2><span style={{ fontFamily: '"Times New Roman", serif', fontSize: "24px" }}>big</span></h2>
+          <p><span style={{ fontFamily: "Calibri", fontSize: "13px" }}>other</span></p>
+        </>
+      );
+
+      placeCaret(container.querySelector("h2 span")!.firstChild!, 1);
+      await waitFor(() => expect(font).toHaveTextContent("Times New Roman"));
+      expect(size).toHaveTextContent("Large");
+      expect(block).toHaveTextContent("Heading 2");
+
+      fireEvent.click(size);
+      expect(screen.getByRole("button", { name: /Large 24px/ })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByRole("button", { name: /Regular 16px/ })).toHaveAttribute("aria-pressed", "false");
+      fireEvent.keyDown(document, { key: "Escape" });
+
+      // Values that aren't in the menus are shown as they are.
+      placeCaret(container.querySelector("p span")!.firstChild!, 1);
+      await waitFor(() => expect(font).toHaveTextContent("Calibri"));
+      expect(size).toHaveTextContent("13px");
+      expect(block).toHaveTextContent("Normal Text");
+    });
+
+    it("shows a size picked at a collapsed caret until the caret moves", async () => {
+      const { container, size } = renderWithEditor(
+        <>
+          <p>first</p>
+          <p>second</p>
+        </>
+      );
+      const [first, second] = Array.from(container.querySelectorAll("p"));
+
+      placeCaret(first.firstChild!, 2);
+      await act(() => new Promise((resolve) => setTimeout(resolve, 150)));
+      fireEvent.click(size);
+      fireEvent.click(screen.getByRole("button", { name: /Large 24px/ }));
+      expect(size).toHaveTextContent("Large");
+
+      // Re-detection at the same caret (the browser keeps it as typing style) keeps the pick.
+      placeCaret(first.firstChild!, 2);
+      await act(() => new Promise((resolve) => setTimeout(resolve, 150)));
+      expect(size).toHaveTextContent("Large");
+
+      placeCaret(second.firstChild!, 1);
+      await waitFor(() => expect(size).not.toHaveTextContent("Large"));
+    });
+
+    it("drops a picked size from the label when the editor loses focus, but not for toolbar inputs", async () => {
+      const { container, size } = renderWithEditor(<p>first</p>);
+      const editable = container.querySelector<HTMLElement>("[contenteditable]")!;
+      placeCaret(container.querySelector("p")!.firstChild!, 2);
+      await act(() => new Promise((resolve) => setTimeout(resolve, 150)));
+      const before = size.textContent;
+
+      fireEvent.click(size);
+      fireEvent.click(screen.getByRole("button", { name: /Huge 48px/ }));
+      expect(size).toHaveTextContent("Huge");
+
+      fireEvent.blur(editable, { relatedTarget: screen.getByLabelText("Text color") });
+      expect(size).toHaveTextContent("Huge");
+
+      fireEvent.blur(editable, { relatedTarget: null });
+      expect(size).not.toHaveTextContent("Huge");
+      expect(size.textContent).toBe(before);
+    });
+
+    it("opens a menu with the value at the caret right away, not after the detection delay", () => {
+      const { container, size } = renderWithEditor(
+        <p>
+          plain <span style={{ fontSize: "24px" }}>large</span>
+        </p>
+      );
+      placeCaret(container.querySelector("span")!.firstChild!, 1);
+      // Opened immediately: the debounced detection hasn't run yet.
+      fireEvent.click(size);
+      expect(screen.getByRole("button", { name: /Large 24px/ })).toHaveClass("tc-active");
+      expect(screen.getByRole("button", { name: /Regular 16px/ })).not.toHaveClass("tc-active");
+    });
   });
 
   it("applies colors on change", () => {
@@ -69,14 +191,14 @@ describe("Toolbar", () => {
 
     fireEvent.click(trigger);
     expect(trigger).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "Add Row" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Insert Row" })).toBeInTheDocument();
 
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByRole("button", { name: "Add Row" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Insert Row" })).not.toBeInTheDocument();
 
     fireEvent.click(trigger);
     fireEvent.mouseDown(document.body);
-    expect(screen.queryByRole("button", { name: "Add Row" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Insert Row" })).not.toBeInTheDocument();
   });
 
   it("creates a table from the grid", () => {
@@ -86,17 +208,61 @@ describe("Toolbar", () => {
     const [command, html] = onCommand.mock.calls[0];
     expect(command).toBe("insertHTML");
     expect(html).toContain("<table");
-    expect(screen.queryByRole("button", { name: "Add Row" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Insert Row" })).not.toBeInTheDocument();
+  });
+
+  it("creates a table from the grid with the keyboard (one tab stop, arrows, Enter)", () => {
+    render(<Toolbar onCommand={onCommand} />);
+    fireEvent.click(screen.getByRole("button", { name: "Table" }));
+    const cells = screen.getAllByRole("button", { name: /^Insert \d by \d table$/ });
+    expect(cells.filter((cell) => cell.tabIndex === 0)).toEqual([screen.getByRole("button", { name: "Insert 1 by 1 table" })]);
+
+    const first = screen.getByRole("button", { name: "Insert 1 by 1 table" });
+    first.focus();
+    fireEvent.keyDown(first, { key: "ArrowRight" });
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
+    const target = screen.getByRole("button", { name: "Insert 2 by 2 table" });
+    expect(target).toHaveFocus();
+    expect(target.tabIndex).toBe(0);
+    expect(first.tabIndex).toBe(-1);
+
+    fireEvent.keyDown(target, { key: "Enter" });
+    expect(onCommand).toHaveBeenCalledWith("insertHTML", createTableHTML(2, 2));
+  });
+
+  it("inserts the focused grid size even when the mouse highlights another cell", () => {
+    render(<Toolbar onCommand={onCommand} />);
+    fireEvent.click(screen.getByRole("button", { name: "Table" }));
+    const focused = screen.getByRole("button", { name: "Insert 1 by 1 table" });
+    focused.focus();
+    fireEvent.keyDown(focused, { key: "ArrowDown" }); // focus 2 by 1
+    fireEvent.mouseEnter(screen.getByRole("button", { name: "Insert 5 by 5 table" }));
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    expect(onCommand).toHaveBeenCalledWith("insertHTML", createTableHTML(2, 1));
+  });
+
+  it("keeps keyboard focus inside the table grid at its edges", () => {
+    render(<Toolbar onCommand={onCommand} />);
+    fireEvent.click(screen.getByRole("button", { name: "Table" }));
+    const first = screen.getByRole("button", { name: "Insert 1 by 1 table" });
+    first.focus();
+    fireEvent.keyDown(first, { key: "ArrowUp" });
+    fireEvent.keyDown(first, { key: "ArrowLeft" });
+    expect(first).toHaveFocus();
+    fireEvent.keyDown(first, { key: " " });
+    expect(onCommand).toHaveBeenCalledWith("insertHTML", createTableHTML(1, 1));
   });
 
   it("routes table actions through onCommand", () => {
     render(<Toolbar onCommand={onCommand} />);
     fireEvent.click(screen.getByRole("button", { name: "Table" }));
     for (const [label, command] of [
-      ["Add Row", "addRow"],
-      ["Remove Row", "removeRow"],
-      ["Add Column", "addColumn"],
-      ["Remove Column", "removeColumn"],
+      ["Insert Row", "addRow"],
+      ["Delete Row", "removeRow"],
+      ["Insert Column", "addColumn"],
+      ["Delete Column", "removeColumn"],
       ["Delete Table", "deleteTable"],
     ]) {
       fireEvent.click(screen.getByRole("button", { name: label }));

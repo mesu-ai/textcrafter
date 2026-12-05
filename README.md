@@ -14,11 +14,13 @@
 - **Images**: Upload, paste, drag and drop (multiple files, dropped exactly where you point), or insert by URL. Select, resize with aspect ratio kept, and delete.
 - **Your Own Image Storage**: Upload images to your server instead of embedding them as base64.
 - **Undo & Redo**, **read-only mode** and a **placeholder**.
+- **Resizable Height** (opt-in): A textarea-like corner handle, with mouse, touch or keyboard, and min/max limits.
+- **Accessible**: The writing area has an accessible name, toolbar dropdowns and the table grid work with the keyboard, and text meets WCAG AA contrast.
 - **Dark & Light Mode**: Follows the OS by default, or your app's own theme toggle through the `theme` prop.
 - **Customizable Styling**: CSS variables plus your own editor and toolbar classes.
 - **Multiple Editors per Page**: Every instance is fully isolated. All internal classes are namespaced (`tc-`), so the editor's CSS and your app's CSS never clash.
 - **Mobile Friendly**: Click/tap dropdowns that stay inside the screen, larger touch targets, touch image resize.
-- **Fast**: Typing doesn't re-render the editor or the toolbar, even with an inline `onChange`. About 12 KB gzipped.
+- **Fast**: Typing doesn't re-render the editor or the toolbar, even with an inline `onChange`. About 20 KB gzipped (plus 3 KB of CSS).
 - **Clean, Safe HTML Output**: Colors and fonts are written as `<span style>` (no deprecated `<font>`/`<strike>`), links get `rel="noopener noreferrer"`, and `javascript:` URLs are rejected.
 - **Works Everywhere**: React 16.8–19, Next.js (App Router and Pages Router), TypeScript and JavaScript.
 
@@ -222,11 +224,18 @@ export default App;
 | Prop | Type | Default | Description |
 | --- | --- | --- | --- |
 | `value` | `string` | — | HTML content (controlled). |
-| `onChange` | `(html: string) => void` | — | Called with the new HTML after every change. |
+| `onChange` | `(html: string) => void` | — | Called with the new HTML after every change. Every line is a block (`<p>`, heading, list, ...). An empty editor reports `""`, so a required-field check like `z.string().min(1)` treats it as empty. |
 | `isEditable` | `boolean` | `true` | `false` makes the editor read-only and disables the toolbar. |
 | `placeholder` | `string` | — | Text shown while the editor is empty. |
 | `theme` | `"system" \| "light" \| "dark"` | `"system"` | `"system"` follows the OS. Pass `"light"`/`"dark"` when your app has its own theme toggle. |
 | `pasteMode` | `"clean" \| "keep" \| "plain"` | `"clean"` | `"clean"` keeps structure and meaningful formatting (headings, lists, tables, links, bold/italic, colors) and drops Word/Google Docs styling. `"keep"` also keeps font families and sizes. `"plain"` pastes text only. |
+| `ariaLabel` | `string` | `"Rich text editor"` | Accessible name of the writing area, announced by screen readers. |
+| `ariaLabelledBy` | `string` | — | Id of an element that names the writing area, such as your visible label (a `<label for>` can't name a contentEditable element). Takes precedence over `ariaLabel`. |
+| `resizable` | `boolean` | `false` | Adds a corner handle that resizes the writing area vertically, like a textarea (mouse, touch, or the arrow keys and Home/End when the handle is focused). The area then has a fixed height and scrolls its content. When `false`, the area grows with its content. |
+| `height` | `number \| string` | `300` | Starting height when `resizable` (a number is px, a string is any CSS length such as `"50vh"`). |
+| `minHeight` | `number \| string` | `150` | Smallest height the handle allows when `resizable`. |
+| `maxHeight` | `number \| string` | — | Largest height the handle allows when `resizable`. |
+| `onResize` | `(height: number) => void` | — | Called with the new height in px after the user resizes. Store it and pass it back as `height` to remember the size. |
 | `isServer` | `boolean` | `false` | Use `handleImageUpload` / `handleImageDelete` instead of inlining images as base64. |
 | `handleImageUpload` | `(file: File) => Promise<string>` | — | Upload an image and resolve with its URL. Errors are caught and logged. |
 | `handleImageDelete` | `(src: string) => Promise<void>` | — | Called when an image is removed from the editor. |
@@ -235,14 +244,14 @@ export default App;
 
 ### Toolbar features
 
-- **Font Family / Size**: Arial, Courier New, Georgia, Tahoma, Times New Roman, Verdana; sizes Tiny (10px) to Huge (48px).
+- **Font Family / Size**: Arial, Courier New, Georgia, Tahoma, Times New Roman, Verdana; sizes Tiny 10px, Small 14px, Regular 16px, Medium 18px, Large 24px, Extra Large 32px, Huge 48px. Like the alignment button, both menus show the font and size at the caret (a font or size not in the menu, such as pasted Calibri, is shown by its own name or px value).
 - **Text Formatting**: Bold, italic, underline, strikethrough, clear formatting, text & highlight color.
 - **Text Alignment**: Left, center, right, justify.
 - **Lists**: Bulleted and numbered lists.
-- **Tables**: Pick a size from the grid. Add/remove rows and columns next to the cell your caret is in, or delete the table.
+- **Tables**: Pick a size from the grid (with the keyboard: arrow keys, then Enter or Space). Insert or delete rows and columns next to the cell your caret is in (Insert Row adds below, Insert Column adds to the right), or delete the table.
 - **Links**: Select text and add a link (typing `example.com` becomes `https://example.com`). With the caret inside a link, the same button edits it.
 - **Images**: Upload, paste, drag and drop, or insert by URL. Click an image to select it; drag the corner handle to resize, press Delete/Backspace or the "remove" badge to delete.
-- **Blocks & Symbols**: Headings, blockquote, code block, common symbols and emoji.
+- **Blocks & Symbols**: Normal text, headings 1–3, blockquote and code block from a menu that shows the block at the caret; common symbols and emoji.
 
 ### Security note
 
@@ -279,6 +288,8 @@ All variables have built-in light and dark defaults, so the editor looks right w
 --textcrafter-editor-bg: Editor background (transparent by default)
 --textcrafter-overlay-bg: "Drop your image here" overlay background
 --textcrafter-danger: Image "remove" badge
+--textcrafter-scrollbar-thumb: Scrollbar thumb (resizable editor, dropdown panels, wide tables)
+--textcrafter-scrollbar-track: Scrollbar track (transparent by default, so it shows the editor background)
 ```
 
 How overrides behave:
@@ -301,6 +312,30 @@ How overrides behave:
 - `--textcrafter-toolbar-bg` and `--textcrafter-text` style the default toolbar frame. If you pass `toolbarClassName`, that class replaces the frame, so style it there. Likewise, `editorClassName` replaces the default editor border and padding.
 
 Headings, paragraphs and lists inside the editor have built-in styles that survive global CSS resets such as Tailwind's preflight. They use low specificity, so a rule like `.custom-editor h1 { font-size: 2.5rem; }` overrides them.
+
+#### Resizable editor with your own frame
+
+With `resizable`, the writing area (`.tc-content`) scrolls, like a textarea. Padding on your `editorClassName` frame sits outside that scrolling area, so it pushes the scrollbar and the resize grip away from the border. To keep them against the border, as a textarea does, leave the frame's right and bottom padding at `0` and put that spacing on the toolbar and `.tc-content` instead:
+
+```css
+.custom-editor {
+  padding: 10px 0 0 10px; /* top and left only */
+  border: 1px solid #ababab;
+  border-radius: 5px;
+}
+
+.custom-editor .tc-toolbar {
+  margin-right: 10px;
+}
+
+.custom-editor .tc-content {
+  padding-right: 10px;  /* inside the scrolling area, like textarea padding */
+  padding-bottom: 10px;
+  border-bottom-right-radius: 4px; /* the frame's radius minus its border */
+}
+```
+
+The default frame (no `editorClassName`) already does this.
 
 ### Customization in React
 

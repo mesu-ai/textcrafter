@@ -102,6 +102,21 @@ describe("render performance", () => {
     expect(toolbarRenders).toHaveLength(1);
   });
 
+  it("does not render while resizing the editor height", () => {
+    const onResize = jest.fn();
+    const { container } = render(<Editor value="" onChange={() => undefined} resizable onResize={onResize} />);
+    const pointer = (type: string, init: MouseEventInit) => new MouseEvent(type, { bubbles: true, ...init });
+    const handle = container.querySelector(".tc-resize-handle")!;
+    act(() => {
+      fireEvent(handle, pointer("pointerdown", { clientY: 0 }));
+      fireEvent(document, pointer("pointermove", { clientY: 40 }));
+      fireEvent(document, pointer("pointermove", { clientY: 80 }));
+      fireEvent(document, pointer("pointerup", {}));
+    });
+    expect(onResize).toHaveBeenCalledTimes(1);
+    expect(toolbarRenders).toHaveLength(1);
+  });
+
   it("skips the deprecated-markup scan for plain typing but runs it for paste", () => {
     const onChange = jest.fn();
     render(<Editor value="" onChange={onChange} />);

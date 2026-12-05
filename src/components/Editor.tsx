@@ -28,7 +28,8 @@ import {
 import { escapeHtml, normalizeLinkUrl, sanitizeUrl } from "../utils/sanitize";
 import { PasteMode, cleanPastedHTML, textToHTML } from "../utils/paste";
 import { IMAGE_CONTAINER_CLASS, listItemStyle, listStyle } from "../utils/constant";
-import { ensureResponsiveImages, normalizeDeprecatedMarkup, stripTransparentBackgrounds } from "../utils/normalize";
+import { FONT_SIZE_MAP, ensureResponsiveImages, normalizeDeprecatedMarkup, stripTransparentBackgrounds } from "../utils/normalize";
+import { ensureBlockAtCaret, ensureBlockStructure, isEmptyPlaceholder } from "../utils/blocks";
 import { addColumn, addRow, deleteTable, removeColumn, removeRow } from "../utils/table";
 import { useIsomorphicLayoutEffect } from "../utils/useIsomorphicLayoutEffect";
 
@@ -56,6 +57,27 @@ export interface EditorProps {
    * - "plain": pastes text only.
    */
   pasteMode?: PasteMode;
+  /** Accessible name of the writing area, for screen readers. Default "Rich text editor". */
+  ariaLabel?: string;
+  /**
+   * Id of an element that names the writing area (e.g. your visible label). A `<label for>` can't
+   * name a contentEditable element, so use this instead. Takes precedence over `ariaLabel`.
+   */
+  ariaLabelledBy?: string;
+  /**
+   * Adds a handle at the bottom-right corner that resizes the writing area vertically (mouse,
+   * touch, or arrow keys when focused). The area then has a fixed height and scrolls its content.
+   * Off by default: the area keeps growing with its content.
+   */
+  resizable?: boolean;
+  /** Starting height when `resizable` (number = px, or any CSS length). Default 300. */
+  height?: number | string;
+  /** Smallest height the handle allows when `resizable`. Default 150. */
+  minHeight?: number | string;
+  /** Largest height the handle allows when `resizable`. No limit by default. */
+  maxHeight?: number | string;
+  /** Called with the new height in px after the user resizes (drag end or arrow key). */
+  onResize?: (height: number) => void;
   onChange: (content: string) => void;
 }
 
@@ -65,11 +87,50 @@ const SELECTED = "tc-selected";
 const DELETE_ZONE = { width: 60, height: 30 };
 const RESIZE_ZONE = 20;
 const MIN_IMAGE_WIDTH = 50;
+/** Resizable mode defaults; the starting height matches the CSS min-height of a non-resizable editor. */
+const DEFAULT_HEIGHT = 300;
+const DEFAULT_MIN_HEIGHT = 150;
+/** Arrow-key steps (px) for the editor resize handle; Shift uses the large step. */
+const RESIZE_KEY_STEP = 10;
+const RESIZE_KEY_STEP_LARGE = 50;
 /** Content longer than this is never "empty" (skips building textContent on every keystroke). */
 const EMPTY_CHECK_MAX_LENGTH = 100;
 
 /** Commands that must produce CSS (<span style>) instead of deprecated <font> tags. */
 const STYLE_WITH_CSS_COMMANDS = new Set(["foreColor", "hiliteColor", "backColor", "fontName", "fontSize"]);
+
+/** CSS property each style command sets; used for the typing style at a collapsed caret. */
+const TYPING_STYLE_PROPERTY: Record<string, string> = {
+  fontName: "font-family",
+  fontSize: "font-size",
+  foreColor: "color",
+  hiliteColor: "background-color",
+  backColor: "background-color",
+};
+
+/** Marks the span inserted for a typing style until the caret has been moved into it. */
+const TYPING_MARK = "data-tc-typing";
+
+/**
+ * The CSS declaration a style command stands for, or null if the value is not valid CSS.
+ * Font sizes arrive as the menu's 1-7 keys and become the px size shown in the menu.
+ */
+const typingDeclaration = (command: string, value?: string): [string, string] | null => {
+  const property = TYPING_STYLE_PROPERTY[command];
+  if (!property || !value || typeof document === "undefined") return null;
+  const cssValue = command === "fontSize" ? FONT_SIZE_MAP[value] ?? (/^\d+(\.\d+)?px$/.test(value) ? value : "") : value;
+  const probe = document.createElement("span").style;
+  probe.setProperty(property, cssValue);
+  const parsed = probe.getPropertyValue(property);
+  return parsed ? [property, parsed] : null;
+};
+
+/** A style picked at a collapsed caret; applied to the text typed next at that exact position. */
+interface TypingStyle {
+  node: Node;
+  offset: number;
+  declarations: Record<string, string>;
+}
 
 
 /** `document.execCommand` is deprecated and missing in some environments (jsdom/SSR); never let it throw. */
@@ -177,14 +238,73 @@ const restoreStyles = (root: HTMLElement) => {
   });
 };
 
+const toCssSize = (value: number | string) => (typeof value === "number" ? `${value}px` : value);
+
+interface HeightBounds {
+  min: number;
+  max: number;
+}
+
+/** The editor's min/max height in px, read from the computed style so any CSS unit works. */
+const heightBounds = (editor: HTMLElement): HeightBounds => {
+  const style = getComputedStyle(editor);
+  const max = parseFloat(style.maxHeight); // "none" -> NaN
+  return { min: parseFloat(style.minHeight) || 0, max: Number.isFinite(max) ? max : Number.POSITIVE_INFINITY };
+};
+
+/**
+ * The editor's layout height in CSS px, and the on-screen size of one CSS px. A `transform` or
+ * `zoom` on an ancestor makes the bounding rect differ from the CSS size, while pointer moves are in
+ * screen px. jsdom has no layout (offsetHeight 0), so it falls back to the rect, unscaled.
+ */
+const measureHeight = (editor: HTMLElement): { height: number; scale: number } => {
+  const onScreen = editor.getBoundingClientRect().height;
+  const layout = editor.offsetHeight;
+  if (!layout) return { height: onScreen, scale: 1 };
+  return { height: layout, scale: onScreen / layout || 1 };
+};
+
+/** Write a clamped px height on the content element (never part of the emitted HTML). */
+const applyHeight = (editor: HTMLElement, bounds: HeightBounds, height: number): number => {
+  const next = Math.round(Math.min(bounds.max, Math.max(bounds.min, height)));
+  editor.style.height = `${next}px`;
+  return next;
+};
+
+/**
+ * Expose the height on the resize handle: a focusable separator needs a value. Written to the DOM
+ * directly, like the height itself, so resizing never renders. `aria-valuetext` is set because a
+ * separator without `aria-valuemax` would otherwise be announced as a percentage of 100.
+ */
+const setHeightValue = (handle: HTMLElement, bounds: HeightBounds, height: number) => {
+  const now = Math.round(height);
+  handle.setAttribute("aria-valuenow", String(now));
+  handle.setAttribute("aria-valuetext", `${now} pixels`);
+  handle.setAttribute("aria-valuemin", String(Math.round(bounds.min)));
+  if (Number.isFinite(bounds.max)) handle.setAttribute("aria-valuemax", String(Math.round(bounds.max)));
+  else handle.removeAttribute("aria-valuemax");
+};
+
+const preventDefault = (event: { preventDefault: () => void }) => event.preventDefault();
+
 const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes("Files");
 
-/** Toggle `data-empty` (drives the placeholder) without touching the DOM when nothing changed. */
-const updateEmptyState = (editor: HTMLElement, html: string) => {
+/**
+ * Toggle `data-empty` (drives the placeholder) without touching the DOM when nothing changed.
+ * Returns whether the content is empty (no text, image, table, rule or list item).
+ */
+const updateEmptyState = (editor: HTMLElement, html: string): boolean => {
   const empty =
     html.length < EMPTY_CHECK_MAX_LENGTH && !editor.textContent?.trim() && !editor.querySelector("img, table, hr, li");
   const next = String(empty);
   if (editor.getAttribute("data-empty") !== next) editor.setAttribute("data-empty", next);
+  return empty;
+};
+
+/** Block-structure and deprecated-markup cleanup after commands, paste and drops (keeps the caret). */
+const normalizeContent = (editor: HTMLElement) => {
+  normalizeDeprecatedMarkup(editor);
+  ensureBlockStructure(editor);
 };
 
 interface LatestProps {
@@ -194,6 +314,7 @@ interface LatestProps {
   handleImageUpload?: (file: File) => Promise<string>;
   handleImageDelete?: (src: string) => Promise<void>;
   pasteMode: PasteMode;
+  onResize?: (height: number) => void;
 }
 
 interface EditorViewProps {
@@ -207,12 +328,18 @@ interface EditorViewProps {
   toolbarClassName?: string;
   placeholder?: string;
   theme: EditorTheme;
+  ariaLabel: string;
+  ariaLabelledBy?: string;
+  resizable: boolean;
+  height?: number | string;
+  minHeight?: number | string;
+  maxHeight?: number | string;
 }
 
 /**
  * The editor UI. Memoized and fed only stable props, so it does NOT re-render while the user types
  * (even when the parent passes a new inline `onChange` on every render). It re-renders only when
- * `isEditable`, a class name or the placeholder changes.
+ * `isEditable`, a class name, the placeholder, the theme or a resizable-mode prop changes.
  */
 const EditorView = memo(function EditorView({
   contentRef,
@@ -223,6 +350,12 @@ const EditorView = memo(function EditorView({
   toolbarClassName,
   placeholder,
   theme,
+  ariaLabel,
+  ariaLabelledBy,
+  resizable,
+  height,
+  minHeight,
+  maxHeight,
 }: EditorViewProps) {
   /** Last selection inside *this* editor; restored before commands run (focus may be in a toolbar input). */
   const savedRangeRef = useRef<Range | null>(null);
@@ -230,6 +363,10 @@ const EditorView = memo(function EditorView({
   const selectedImageRef = useRef<HTMLElement | null>(null);
   const dragDepthRef = useRef(0);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
+  const heightDragCleanupRef = useRef<(() => void) | null>(null);
+  const heightHandleRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const typingStyleRef = useRef<TypingStyle | null>(null);
 
   const emitChange = useCallback(() => {
     const editor = contentRef.current;
@@ -239,15 +376,22 @@ const EditorView = memo(function EditorView({
     selected?.classList.remove(SELECTED);
     const html = editor.innerHTML;
     selected?.classList.add(SELECTED);
-    updateEmptyState(editor, html);
-    if (html === lastHtmlRef.current) return;
-    lastHtmlRef.current = html;
-    latest.current.onChange(html);
+    // An empty editor still holds a paragraph for the caret (<p><br></p>); report it as "" so
+    // "required" checks in forms keep treating it as empty.
+    const output = updateEmptyState(editor, html) ? "" : html;
+    if (output === lastHtmlRef.current) return;
+    lastHtmlRef.current = output;
+    latest.current.onChange(output);
   }, [contentRef, lastHtmlRef, latest]);
 
   const saveSelection = useCallback(() => {
     const range = getSelectionRangeIn(contentRef.current);
     if (range) savedRangeRef.current = range.cloneRange();
+    // A typing style belongs to one caret position; moving the caret inside the editor drops it.
+    const pending = typingStyleRef.current;
+    if (pending && range && !(range.collapsed && range.startContainer === pending.node && range.startOffset === pending.offset)) {
+      typingStyleRef.current = null;
+    }
   }, [contentRef]);
 
   // Remember the selection while it is inside this editor. `selectionchange` is async, so it is
@@ -257,6 +401,7 @@ const EditorView = memo(function EditorView({
     return () => {
       document.removeEventListener("selectionchange", saveSelection);
       resizeCleanupRef.current?.();
+      heightDragCleanupRef.current?.();
     };
   }, [saveSelection]);
 
@@ -305,6 +450,8 @@ const EditorView = memo(function EditorView({
         return;
       }
 
+      // Like the native command, replace the empty-editor placeholder instead of adding after it.
+      if (isEmptyPlaceholder(editor)) editor.textContent = "";
       const range = getSelectionRangeIn(editor) ?? placeCaretAtEnd(editor);
       range.deleteContents();
       const fragment = range.createContextualFragment(html);
@@ -314,6 +461,57 @@ const EditorView = memo(function EditorView({
     },
     [contentRef]
   );
+
+  /**
+   * Insert typed text wrapped in the pending typing style: `<span style="font-size: 48px;">a</span>`,
+   * then leave the caret at the end of that text, so the following keystrokes land in the same span.
+   * Goes through insertHTML, so it is one native undo step like any typed character.
+   */
+  const insertStyledText = useCallback(
+    (text: string, declarations: Record<string, string>) => {
+      const editor = contentRef.current;
+      if (!editor) return;
+      const span = document.createElement("span");
+      Object.entries(declarations).forEach(([property, value]) => span.style.setProperty(property, value));
+      span.setAttribute(TYPING_MARK, "");
+      // A trailing space alone would collapse (the caret would not move); browsers type it as &nbsp; too.
+      span.textContent = text.replace(/ $/, "\u00a0");
+      insertHTML(span.outerHTML);
+
+      const inserted = editor.querySelector<HTMLElement>(`[${TYPING_MARK}]`);
+      if (!inserted) return;
+      inserted.removeAttribute(TYPING_MARK);
+      const textNode = inserted.lastChild;
+      if (textNode) {
+        const caret = document.createRange();
+        caret.setStart(textNode, textNode.nodeType === Node.TEXT_NODE ? (textNode as Text).length : textNode.childNodes.length);
+        caret.collapse(true);
+        selectRange(caret);
+      }
+    },
+    [contentRef, insertHTML]
+  );
+
+  // A style picked at a collapsed caret (font, size, colors) is applied to the next typed text here,
+  // instead of the browser's typing style: that one produces <font size="7"> with legacy sizes.
+  useEffect(() => {
+    const editor = contentRef.current;
+    if (!editor) return;
+    const onBeforeInput = (event: InputEvent) => {
+      const pending = typingStyleRef.current;
+      if (!pending) return;
+      typingStyleRef.current = null; // any input consumes it (or makes it stale)
+      if (event.inputType !== "insertText" || !event.data || event.isComposing || !latest.current.isEditable) return;
+      const range = getSelectionRangeIn(editor);
+      if (!range || !range.collapsed || range.startContainer !== pending.node || range.startOffset !== pending.offset) return;
+      event.preventDefault(); // no `input` event follows, so normalize and emit here
+      insertStyledText(event.data, pending.declarations);
+      ensureBlockAtCaret(editor, getSelectionRangeIn(editor));
+      emitChange();
+    };
+    editor.addEventListener("beforeinput", onBeforeInput);
+    return () => editor.removeEventListener("beforeinput", onBeforeInput);
+  }, [contentRef, emitChange, insertStyledText, latest]);
 
   const insertLink = useCallback(
     (raw: string) => {
@@ -370,6 +568,21 @@ const EditorView = memo(function EditorView({
       if (!editor || !latest.current.isEditable) return;
       const range = restoreSelection();
 
+      // Font/size/color at a collapsed caret: nothing to style yet. Remember it for the next typed
+      // text (see onBeforeInput); several picks at the same caret combine.
+      if (STYLE_WITH_CSS_COMMANDS.has(command) && range.collapsed) {
+        const declaration = typingDeclaration(command, value);
+        if (!declaration) return;
+        const pending = typingStyleRef.current;
+        const samePlace = pending && pending.node === range.startContainer && pending.offset === range.startOffset;
+        typingStyleRef.current = {
+          node: range.startContainer,
+          offset: range.startOffset,
+          declarations: { ...(samePlace ? pending.declarations : {}), [declaration[0]]: declaration[1] },
+        };
+        return;
+      }
+
       switch (command) {
         case "createLink":
           if (value) insertLink(value);
@@ -411,7 +624,7 @@ const EditorView = memo(function EditorView({
           }
       }
 
-      normalizeDeprecatedMarkup(editor);
+      normalizeContent(editor);
       if (command === "insertHTML") ensureResponsiveImages(editor);
       emitChange();
     },
@@ -444,6 +657,7 @@ const EditorView = memo(function EditorView({
       restoreSelection(target);
       insertHTML(html);
       ensureResponsiveImages(editor);
+      ensureBlockStructure(editor);
       emitChange();
     },
     [contentRef, emitChange, insertHTML, latest, restoreSelection]
@@ -464,6 +678,7 @@ const EditorView = memo(function EditorView({
       restoreSelection();
       insertHTML(buildImageHTML(src, "image"));
       ensureResponsiveImages(editor);
+      ensureBlockStructure(editor);
       emitChange();
     },
     [contentRef, emitChange, insertHTML, latest, restoreSelection]
@@ -569,17 +784,26 @@ const EditorView = memo(function EditorView({
     } else {
       insertPlainText(text);
     }
-    normalizeDeprecatedMarkup(editor);
+    normalizeContent(editor);
     emitChange();
   };
 
   const handleInput = (event: FormEvent<HTMLDivElement>) => {
     const editor = contentRef.current;
     if (!editor) return;
-    // Typing can't create <font>/<strike>; only paste, drop, browser formatting and undo can.
-    // Skipping the scan for plain typing keeps keystrokes O(1) in DOM queries.
     const inputType = (event.nativeEvent as InputEvent).inputType;
-    if (!inputType || /^(insertFrom|format|history)/.test(inputType)) normalizeDeprecatedMarkup(editor);
+    if (!inputType || /^(insertFrom|format|history)/.test(inputType)) {
+      // Paste, drop, browser formatting and undo can bring in any markup: full cleanup.
+      normalizeContent(editor);
+    } else {
+      // Plain typing: only look at the caret (ancestor walks, no document queries), so keystrokes
+      // stay O(1) in DOM queries. A browser typing style can still put a <font> around the caret,
+      // and typing into an emptied editor creates a bare top-level line.
+      const range = getSelectionRangeIn(editor);
+      const font = toElement(range?.startContainer ?? null)?.closest("font");
+      if (font && editor.contains(font)) normalizeDeprecatedMarkup(editor);
+      ensureBlockAtCaret(editor, range);
+    }
     emitChange();
   };
 
@@ -689,9 +913,98 @@ const EditorView = memo(function EditorView({
     document.addEventListener("pointercancel", onUp);
   };
 
+  // ---- Editor height (resizable mode; written to the DOM directly, no React render while dragging) ----
+
+  /** Set a clamped height and mirror it on the handle's ARIA value. */
+  const resizeTo = (editor: HTMLElement, bounds: HeightBounds, height: number): number => {
+    const next = applyHeight(editor, bounds, height);
+    if (heightHandleRef.current) setHeightValue(heightHandleRef.current, bounds, next);
+    return next;
+  };
+
+  /** Refresh the handle's ARIA value from the rendered height (mount, size props, focus). */
+  const syncHeightValue = useCallback(() => {
+    const editor = contentRef.current;
+    const handle = heightHandleRef.current;
+    if (editor && handle) setHeightValue(handle, heightBounds(editor), measureHeight(editor).height);
+  }, [contentRef]);
+
+  useIsomorphicLayoutEffect(() => {
+    if (resizable) syncHeightValue();
+  }, [resizable, height, minHeight, maxHeight, syncHeightValue]);
+
+  const handleHeightPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const editor = contentRef.current;
+    // Primary button only: a right-click would resize while the context menu is open.
+    if (!editor || event.button !== 0) return;
+    event.preventDefault();
+    const bounds = heightBounds(editor);
+    const startY = event.clientY;
+    const { height: startHeight, scale } = measureHeight(editor);
+    let pendingY = startY;
+    let frame = 0;
+    let resized: number | null = null;
+
+    // Apply at most one height change per animation frame while dragging. The pointer moves in
+    // screen px; divide by the scale to get CSS px.
+    const apply = () => {
+      frame = 0;
+      resized = resizeTo(editor, bounds, startHeight + (pendingY - startY) / scale);
+    };
+    const onMove = (moveEvent: PointerEvent) => {
+      pendingY = moveEvent.clientY;
+      if (!frame) frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(apply) : (apply(), 0);
+    };
+    const cleanup = () => {
+      if (frame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
+      frame = 0;
+      document.removeEventListener("pointermove", onMove);
+      document.removeEventListener("pointerup", onUp);
+      document.removeEventListener("pointercancel", onUp);
+      heightDragCleanupRef.current = null;
+    };
+    const onUp = () => {
+      const hadPendingFrame = frame !== 0;
+      cleanup();
+      if (hadPendingFrame) apply(); // flush the last position
+      if (resized !== null) latest.current.onResize?.(resized);
+    };
+    heightDragCleanupRef.current?.();
+    heightDragCleanupRef.current = cleanup;
+    document.addEventListener("pointermove", onMove);
+    document.addEventListener("pointerup", onUp);
+    document.addEventListener("pointercancel", onUp);
+  };
+
+  /** Arrow keys step the height (Shift: larger steps); Home/End jump to the min/max height. */
+  const handleHeightKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const editor = contentRef.current;
+    if (!editor) return;
+    const bounds = heightBounds(editor);
+    const step = event.shiftKey ? RESIZE_KEY_STEP_LARGE : RESIZE_KEY_STEP;
+    let target: number;
+    if (event.key === "ArrowDown") target = measureHeight(editor).height + step;
+    else if (event.key === "ArrowUp") target = measureHeight(editor).height - step;
+    else if (event.key === "Home") target = bounds.min;
+    else if (event.key === "End" && Number.isFinite(bounds.max)) target = bounds.max;
+    else return;
+    event.preventDefault();
+    latest.current.onResize?.(resizeTo(editor, bounds, target));
+  };
+
+  // React only writes these when a prop changes, so a dragged height survives unrelated re-renders.
+  const contentStyle = resizable
+    ? {
+        height: toCssSize(height ?? DEFAULT_HEIGHT),
+        minHeight: toCssSize(minHeight ?? DEFAULT_MIN_HEIGHT),
+        maxHeight: maxHeight === undefined ? undefined : toCssSize(maxHeight),
+      }
+    : undefined;
+
   return (
     <div
-      className={`textcrafter${isEditable ? " tc-editable" : ""} ${editorClassName ?? "tc-frame"}`}
+      ref={rootRef}
+      className={`textcrafter${isEditable ? " tc-editable" : ""}${resizable ? " tc-resizable" : ""} ${editorClassName ?? "tc-frame"}`}
       data-textcrafter-theme={theme === "system" ? undefined : theme}
       onMouseDownCapture={saveSelection}
       onClickCapture={saveSelection}
@@ -719,9 +1032,12 @@ const EditorView = memo(function EditorView({
         data-testid="editor"
         data-placeholder={placeholder}
         ref={contentRef}
+        style={contentStyle}
         contentEditable={isEditable}
         suppressContentEditableWarning
         role="textbox"
+        aria-label={ariaLabelledBy ? undefined : ariaLabel}
+        aria-labelledby={ariaLabelledBy}
         aria-multiline="true"
         aria-readonly={!isEditable}
         aria-placeholder={placeholder}
@@ -731,12 +1047,33 @@ const EditorView = memo(function EditorView({
         onKeyDown={handleKeyDown}
         onPointerDown={handlePointerDown}
         onFocus={applyParagraphSeparator}
-        onBlur={() => {
+        onBlur={(event) => {
           restoreParagraphSeparator();
           saveSelection();
           clearImageSelection();
+          // Focus moving to a toolbar control (e.g. a color picker) keeps the typing style; leaving
+          // the editor drops it.
+          if (!rootRef.current?.contains(event.relatedTarget as Node | null)) typingStyleRef.current = null;
         }}
       />
+
+      {resizable && (
+        <div
+          ref={heightHandleRef}
+          className="tc-resize-handle"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize editor"
+          title="Drag to resize"
+          tabIndex={0}
+          // The rendered height can change without a resize (e.g. a "vh" height); refresh the value.
+          onFocus={syncHeightValue}
+          onPointerDown={handleHeightPointerDown}
+          // Keep focus and the caret in the content while dragging.
+          onMouseDown={preventDefault}
+          onKeyDown={handleHeightKeyDown}
+        />
+      )}
     </div>
   );
 });
@@ -756,16 +1093,23 @@ const Editor: FC<EditorProps> = ({
   placeholder,
   theme = "system",
   pasteMode = "clean",
+  ariaLabel = "Rich text editor",
+  ariaLabelledBy,
+  resizable = false,
+  height,
+  minHeight,
+  maxHeight,
+  onResize,
   handleImageUpload,
   handleImageDelete,
 }) => {
   const contentRef = useRef<HTMLDivElement>(null);
   /** Last HTML we emitted (or applied), to tell our own updates apart from external `value` changes. */
   const lastHtmlRef = useRef<string | undefined>(undefined);
-  const latest = useRef<LatestProps>({ onChange, isServer, isEditable, handleImageUpload, handleImageDelete, pasteMode });
+  const latest = useRef<LatestProps>({ onChange, isServer, isEditable, handleImageUpload, handleImageDelete, pasteMode, onResize });
 
   useIsomorphicLayoutEffect(() => {
-    latest.current = { onChange, isServer, isEditable, handleImageUpload, handleImageDelete, pasteMode };
+    latest.current = { onChange, isServer, isEditable, handleImageUpload, handleImageDelete, pasteMode, onResize };
   });
 
   // Sync external `value` into the DOM only when it differs from what we emitted (keeps the caret
@@ -778,8 +1122,10 @@ const Editor: FC<EditorProps> = ({
       editor.innerHTML = html;
       normalizeDeprecatedMarkup(editor); // upgrade legacy <font>/<strike> content
     }
+    // Empty -> <p><br></p>, bare top-level text -> <p>. Not emitted: loading content isn't an edit.
+    ensureBlockStructure(editor);
     lastHtmlRef.current = value;
-    updateEmptyState(editor, html);
+    updateEmptyState(editor, editor.innerHTML);
   }, [value]);
 
   return (
@@ -792,6 +1138,12 @@ const Editor: FC<EditorProps> = ({
       toolbarClassName={toolbarClassName}
       placeholder={placeholder}
       theme={theme}
+      ariaLabel={ariaLabel}
+      ariaLabelledBy={ariaLabelledBy}
+      resizable={resizable}
+      height={height}
+      minHeight={minHeight}
+      maxHeight={maxHeight}
     />
   );
 };
