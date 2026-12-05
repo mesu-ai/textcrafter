@@ -56,3 +56,46 @@ describe("Dropdown positioning (small screens)", () => {
     expect(events).toEqual(["open", "close"]);
   });
 });
+
+describe("Dropdown accessibility", () => {
+  const renderWithInput = () =>
+    render(
+      <>
+        <input aria-label="outside" />
+        <Dropdown title="Link" label="Link">
+          {() => <input aria-label="url" data-autofocus />}
+        </Dropdown>
+      </>
+    );
+
+  it("is a disclosure button: aria-expanded, no menu popup", () => {
+    renderWithInput();
+    const trigger = screen.getByRole("button", { name: "Link" });
+    expect(trigger).not.toHaveAttribute("aria-haspopup");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("group", { name: "Link" })).toBeInTheDocument();
+  });
+
+  it("Escape from inside the panel closes it and returns focus to the trigger", () => {
+    renderWithInput();
+    const trigger = screen.getByRole("button", { name: "Link" });
+    fireEvent.click(trigger);
+    const input = screen.getByRole("textbox", { name: "url" });
+    expect(input).toHaveFocus();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "url" })).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it("Escape does not move focus that is outside the dropdown", () => {
+    renderWithInput();
+    fireEvent.click(screen.getByRole("button", { name: "Link" }));
+    const outside = screen.getByRole("textbox", { name: "outside" });
+    outside.focus();
+    fireEvent.keyDown(outside, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "url" })).not.toBeInTheDocument();
+    expect(outside).toHaveFocus();
+  });
+});

@@ -1,6 +1,6 @@
 # Changelog
 
-## [3.0.0] - 2026-11-30
+## [3.0.0] - 2026-12-05
 
 ### Performance
 - Typing no longer re-renders the editor UI. The editor is split into a tiny controlled shell and a memoized view fed only stable props, so the toolbar and editor body don't re-render on keystrokes, even when `onChange` is an inline arrow function (verified with React render tracking in Chrome).
@@ -59,6 +59,15 @@
 - Accessible names, `aria-pressed` and `aria-expanded` on toolbar controls; `role="toolbar"`.
 - Larger touch targets on touch screens; built-in light/dark defaults for all `--textcrafter-*` variables plus new tokens (`--textcrafter-accent`, `--textcrafter-toolbar-bg`, `--textcrafter-text`, ...).
 - `"use client"` directive in the bundle for the Next.js App Router.
+- Resizable editor height: a new `resizable` prop adds a corner handle that resizes the writing area vertically, like a textarea. It works with the mouse, touch and the keyboard (arrow keys, Shift for larger steps, Home/End for the min/max height), follows the pointer inside scaled or zoomed containers, and exposes the current height to screen readers. `height` (default 300px), `minHeight` (default 150px) and `maxHeight` set the size and limits, and `onResize` reports the new height so apps can remember it. Off by default: without `resizable` the editor renders and behaves exactly as before. Dragging causes no React renders, and the height is never part of the `onChange` HTML.
+- Scrollbar colors follow the editor theme: new `--textcrafter-scrollbar-thumb` and `--textcrafter-scrollbar-track` variables (track transparent by default). Before, the native scrollbar could stay dark in a light editor (or the reverse), depending on the host page and browser.
+- `ariaLabel` (default "Rich text editor") and `ariaLabelledBy` props: the writing area now has an accessible name.
+
+### Accessibility
+- Tables can be inserted with the keyboard: the size grid is a single tab stop, the arrow keys move through it and Enter or Space inserts the focused size.
+- Escape in a toolbar dropdown returns focus to its button instead of dropping it on the page.
+- Dropdown buttons are disclosure buttons with `aria-expanded` (no `aria-haspopup`, which would announce a menu).
+- Text contrast meets WCAG AA (4.5:1): the default light accent is darker (`#2977ff` -> `#1a66e0`, used for links and active options), and the size hints in the font size menu are less faded. A `--textcrafter-accent` you set still wins.
 
 ### Changed
 - Element ids were replaced by classes (see "Upgrading from 2.0" in the README).
@@ -67,6 +76,7 @@
 - The block style control is a menu like font family/size instead of a native `<select>`, so the editor keeps focus while it is open. Options preview their style.
 - Table action labels: Insert Row, Delete Row, Insert Column, Delete Column, Delete Table (were Add/Remove). The `onCommand` names are unchanged.
 - Tooling: TypeScript `moduleResolution: bundler` (type-check was failing), Jest only runs `*.test.ts(x)` files, CI runs on Node 22/24 with type-check, coverage and build.
+
 ## [2.0.0] - 2026-01-15
 
 ### Added

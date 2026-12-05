@@ -22,12 +22,13 @@ export interface DropdownProps {
 /**
  * Click-to-open toolbar dropdown.
  * - Works on touch devices (no reliance on :hover).
- * - Closes on outside click / Escape.
+ * - Closes on outside click / Escape (Escape returns focus to the trigger).
  * - Keeps the panel inside the viewport on small screens by shifting it horizontally.
  */
 const Dropdown: FC<DropdownProps> = ({ className, title, label, active, disabled, onOpen, onClose, children }) => {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const onOpenRef = useRef(onOpen);
   const onCloseRef = useRef(onClose);
@@ -86,7 +87,12 @@ const Dropdown: FC<DropdownProps> = ({ className, title, label, active, disabled
       if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape") return;
+      // The panel unmounts; if focus was inside it, hand it back to the trigger instead of <body>,
+      // so keyboard users keep their place in the toolbar.
+      const hadFocus = rootRef.current?.contains(document.activeElement);
+      setOpen(false);
+      if (hadFocus) triggerRef.current?.focus();
     };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("touchstart", onPointerDown, { passive: true });
@@ -100,12 +106,14 @@ const Dropdown: FC<DropdownProps> = ({ className, title, label, active, disabled
 
   return (
     <div ref={rootRef} className={`tc-dropdown ${className ?? ""} ${open ? "tc-dropdown-open" : ""}`}>
+      {/* Disclosure button: aria-expanded only. aria-haspopup would announce a menu, and the panel
+          is a group (inputs, buttons), not a role="menu" with menu keyboard behavior. */}
       <button
+        ref={triggerRef}
         type="button"
         className={`tc-dropdown-trigger${active ? " tc-active" : ""}`}
         title={title}
         aria-label={title}
-        aria-haspopup="true"
         aria-expanded={open}
         disabled={disabled}
         onClick={toggle}

@@ -1,6 +1,7 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import Toolbar from "../../components/Toolbar";
+import { createTableHTML } from "../../utils/table";
 
 describe("Toolbar", () => {
   const onCommand = jest.fn();
@@ -208,6 +209,50 @@ describe("Toolbar", () => {
     expect(command).toBe("insertHTML");
     expect(html).toContain("<table");
     expect(screen.queryByRole("button", { name: "Insert Row" })).not.toBeInTheDocument();
+  });
+
+  it("creates a table from the grid with the keyboard (one tab stop, arrows, Enter)", () => {
+    render(<Toolbar onCommand={onCommand} />);
+    fireEvent.click(screen.getByRole("button", { name: "Table" }));
+    const cells = screen.getAllByRole("button", { name: /^Insert \d by \d table$/ });
+    expect(cells.filter((cell) => cell.tabIndex === 0)).toEqual([screen.getByRole("button", { name: "Insert 1 by 1 table" })]);
+
+    const first = screen.getByRole("button", { name: "Insert 1 by 1 table" });
+    first.focus();
+    fireEvent.keyDown(first, { key: "ArrowRight" });
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
+    const target = screen.getByRole("button", { name: "Insert 2 by 2 table" });
+    expect(target).toHaveFocus();
+    expect(target.tabIndex).toBe(0);
+    expect(first.tabIndex).toBe(-1);
+
+    fireEvent.keyDown(target, { key: "Enter" });
+    expect(onCommand).toHaveBeenCalledWith("insertHTML", createTableHTML(2, 2));
+  });
+
+  it("inserts the focused grid size even when the mouse highlights another cell", () => {
+    render(<Toolbar onCommand={onCommand} />);
+    fireEvent.click(screen.getByRole("button", { name: "Table" }));
+    const focused = screen.getByRole("button", { name: "Insert 1 by 1 table" });
+    focused.focus();
+    fireEvent.keyDown(focused, { key: "ArrowDown" }); // focus 2 by 1
+    fireEvent.mouseEnter(screen.getByRole("button", { name: "Insert 5 by 5 table" }));
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    expect(onCommand).toHaveBeenCalledWith("insertHTML", createTableHTML(2, 1));
+  });
+
+  it("keeps keyboard focus inside the table grid at its edges", () => {
+    render(<Toolbar onCommand={onCommand} />);
+    fireEvent.click(screen.getByRole("button", { name: "Table" }));
+    const first = screen.getByRole("button", { name: "Insert 1 by 1 table" });
+    first.focus();
+    fireEvent.keyDown(first, { key: "ArrowUp" });
+    fireEvent.keyDown(first, { key: "ArrowLeft" });
+    expect(first).toHaveFocus();
+    fireEvent.keyDown(first, { key: " " });
+    expect(onCommand).toHaveBeenCalledWith("insertHTML", createTableHTML(1, 1));
   });
 
   it("routes table actions through onCommand", () => {

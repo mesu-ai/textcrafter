@@ -296,20 +296,51 @@ const ColorPicker = memo(function ColorPicker({ letter, label, command, initialC
 });
 ColorPicker.displayName = "TextCrafterColorPicker";
 
+/** Arrow key -> [row, col] step in the table size grid. */
+const GRID_MOVES: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+const clampGrid = (value: number) => Math.min(TABLE_GRID_SIZE - 1, Math.max(0, value));
+
 const TableSelector: FC<{ onTableCreate: (rows: number, cols: number) => void }> = ({ onTableCreate }) => {
   const [hovered, setHovered] = useState({ row: 0, col: 0 });
+  const gridRef = useRef<HTMLDivElement>(null);
+  const highlight = (row: number, col: number) => setHovered((prev) => (prev.row === row && prev.col === col ? prev : { row, col }));
+
+  // Keyboard: the grid is one tab stop (the highlighted cell, roving tabindex). The arrow keys move
+  // the highlight and focus, Enter/Space inserts. Both act on the *focused* cell, not the highlight,
+  // which the mouse can move elsewhere meanwhile.
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const cells = gridRef.current?.querySelectorAll<HTMLElement>(".tc-grid-cell");
+    const index = cells ? Array.prototype.indexOf.call(cells, event.target) : -1;
+    if (!cells || index < 0) return;
+    const focusedRow = Math.floor(index / TABLE_GRID_SIZE);
+    const focusedCol = index % TABLE_GRID_SIZE;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      onTableCreate(focusedRow + 1, focusedCol + 1);
+      return;
+    }
+    const move = GRID_MOVES[event.key];
+    if (!move) return;
+    event.preventDefault();
+    const row = clampGrid(focusedRow + move[0]);
+    const col = clampGrid(focusedCol + move[1]);
+    highlight(row, col);
+    cells[row * TABLE_GRID_SIZE + col]?.focus();
+  };
 
   return (
-    <div className="tc-grid">
+    <div ref={gridRef} className="tc-grid" role="group" aria-label="Table size" onKeyDown={handleKeyDown}>
       {Array.from({ length: TABLE_GRID_SIZE }, (_, row) => (
         <div key={row} className="tc-grid-row">
           {Array.from({ length: TABLE_GRID_SIZE }, (_, col) => (
             <div
               key={col}
               role="button"
+              tabIndex={row === hovered.row && col === hovered.col ? 0 : -1}
               aria-label={`Insert ${row + 1} by ${col + 1} table`}
               className={`tc-grid-cell${row <= hovered.row && col <= hovered.col ? " tc-grid-cell-on" : ""}`}
-              onMouseEnter={() => setHovered((prev) => (prev.row === row && prev.col === col ? prev : { row, col }))}
+              onMouseEnter={() => highlight(row, col)}
+              onFocus={() => highlight(row, col)}
               // Use the clicked cell itself, so tapping works on touch devices that have no hover.
               onClick={() => onTableCreate(row + 1, col + 1)}
             />

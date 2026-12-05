@@ -519,6 +519,195 @@ describe("Editor: images", () => {
   });
 });
 
+describe("Editor: accessible name", () => {
+  it("names the writing area by default", () => {
+    renderEditor();
+    expect(screen.getByRole("textbox", { name: "Rich text editor" })).toHaveAttribute("contenteditable", "true");
+  });
+
+  it("uses ariaLabel, or ariaLabelledBy pointing at the app's own label", () => {
+    const { rerender } = renderEditor({ ariaLabel: "Message" });
+    expect(screen.getByRole("textbox", { name: "Message" })).toBeInTheDocument();
+
+    rerender(
+      <>
+        <span id="body-label">Post body</span>
+        <Editor value="" onChange={() => undefined} ariaLabel="Message" ariaLabelledBy="body-label" />
+      </>
+    );
+    const editor = screen.getByRole("textbox", { name: "Post body" });
+    expect(editor).not.toHaveAttribute("aria-label");
+  });
+});
+
+describe("Editor: resizable height", () => {
+  // jsdom has no PointerEvent; a MouseEvent with the pointer type carries clientX/Y and React handles it.
+  const pointer = (type: string, init: MouseEventInit) => new MouseEvent(type, { bubbles: true, ...init });
+
+  it("is off by default: no handle and no inline size on the content", () => {
+    const { container, editor } = renderEditor();
+    expect(container.querySelector(".tc-resize-handle")).toBeNull();
+    expect(container.querySelector(".textcrafter")).not.toHaveClass("tc-resizable");
+    expect(editor.getAttribute("style")).toBeNull();
+  });
+
+  it("starts at 300px with a 150px minimum, or at the given sizes", () => {
+    const { editor, rerender } = renderEditor({ resizable: true });
+    expect(editor.style.height).toBe("300px");
+    expect(editor.style.minHeight).toBe("150px");
+    expect(editor.style.maxHeight).toBe("");
+
+    rerender(<Editor value="" onChange={() => undefined} resizable height="50vh" minHeight={200} maxHeight={600} />);
+    expect(editor.style.height).toBe("50vh");
+    expect(editor.style.minHeight).toBe("200px");
+    expect(editor.style.maxHeight).toBe("600px");
+  });
+
+  it("resizes by dragging the handle, clamped to min/max, and reports the height", () => {
+    const onResize = jest.fn();
+    const { container, editor } = renderEditor({ resizable: true, maxHeight: 500, onResize });
+    const handle = container.querySelector(".tc-resize-handle")!;
+    mockRect(editor, { height: 300 });
+
+    fireEvent(handle, pointer("pointerdown", { clientY: 100 }));
+    fireEvent(document, pointer("pointermove", { clientY: 160 }));
+    fireEvent(document, pointer("pointerup", {}));
+    expect(editor.style.height).toBe("360px");
+    expect(onResize).toHaveBeenLastCalledWith(360);
+
+    fireEvent(handle, pointer("pointerdown", { clientY: 100 }));
+    fireEvent(document, pointer("pointermove", { clientY: 900 }));
+    fireEvent(document, pointer("pointerup", {}));
+    expect(editor.style.height).toBe("500px"); // maxHeight
+
+    fireEvent(handle, pointer("pointerdown", { clientY: 100 }));
+    fireEvent(document, pointer("pointermove", { clientY: -900 }));
+    fireEvent(document, pointer("pointerup", {}));
+    expect(editor.style.height).toBe("150px"); // default minHeight
+  });
+
+  it("does not report a resize for a click without movement", () => {
+    const onResize = jest.fn();
+    const { container } = renderEditor({ resizable: true, onResize });
+    const handle = container.querySelector(".tc-resize-handle")!;
+    fireEvent(handle, pointer("pointerdown", { clientY: 100 }));
+    fireEvent(document, pointer("pointerup", {}));
+    expect(onResize).not.toHaveBeenCalled();
+  });
+
+  it("resizes with the arrow keys (Shift for larger steps)", () => {
+    const onResize = jest.fn();
+    const { editor } = renderEditor({ resizable: true, onResize });
+    const handle = screen.getByRole("separator", { name: "Resize editor" });
+    mockRect(editor, { height: 300 });
+
+    fireEvent.keyDown(handle, { key: "ArrowDown" });
+    expect(editor.style.height).toBe("310px");
+    fireEvent.keyDown(handle, { key: "ArrowUp", shiftKey: true });
+    expect(editor.style.height).toBe("250px");
+    expect(onResize).toHaveBeenLastCalledWith(250);
+  });
+
+  it("ignores drags with a button other than the primary one", () => {
+    const onResize = jest.fn();
+    const { container, editor } = renderEditor({ resizable: true, onResize });
+    const handle = container.querySelector(".tc-resize-handle")!;
+    mockRect(editor, { height: 300 });
+    fireEvent(handle, pointer("pointerdown", { clientY: 100, button: 2 }));
+    fireEvent(document, pointer("pointermove", { clientY: 200 }));
+    fireEvent(document, pointer("pointerup", {}));
+    expect(editor.style.height).toBe("300px");
+    expect(onResize).not.toHaveBeenCalled();
+  });
+
+  it("follows the pointer inside a scaled container (transform or zoom on an ancestor)", () => {
+    const onResize = jest.fn();
+    const { container, editor } = renderEditor({ resizable: true, onResize });
+    const handle = container.querySelector(".tc-resize-handle")!;
+    // 300 CSS px drawn at half size: 150 screen px.
+    Object.defineProperty(editor, "offsetHeight", { configurable: true, value: 300 });
+    mockRect(editor, { height: 150 });
+
+    fireEvent(handle, pointer("pointerdown", { clientY: 100 }));
+    fireEvent(document, pointer("pointermove", { clientY: 150 })); // +50 screen px = +100 CSS px
+    fireEvent(document, pointer("pointerup", {}));
+    expect(editor.style.height).toBe("400px");
+    expect(onResize).toHaveBeenLastCalledWith(400);
+
+    // Keys step in CSS px from the layout height, not the on-screen one.
+    fireEvent.keyDown(handle, { key: "ArrowDown" });
+    expect(editor.style.height).toBe("310px");
+  });
+
+  it("exposes the height as the separator's value and supports Home/End", () => {
+    const onResize = jest.fn();
+    const { editor } = renderEditor({ resizable: true, maxHeight: 500, onResize });
+    const handle = screen.getByRole("separator", { name: "Resize editor" });
+    expect(handle).toHaveAttribute("aria-valuemin", "150");
+    expect(handle).toHaveAttribute("aria-valuemax", "500");
+
+    mockRect(editor, { height: 300 });
+    fireEvent.focus(handle); // refreshes from the rendered height
+    expect(handle).toHaveAttribute("aria-valuenow", "300");
+    expect(handle).toHaveAttribute("aria-valuetext", "300 pixels");
+
+    fireEvent.keyDown(handle, { key: "ArrowDown" });
+    expect(handle).toHaveAttribute("aria-valuenow", "310");
+    fireEvent.keyDown(handle, { key: "End" });
+    expect(editor.style.height).toBe("500px");
+    expect(handle).toHaveAttribute("aria-valuenow", "500");
+    fireEvent.keyDown(handle, { key: "Home" });
+    expect(editor.style.height).toBe("150px");
+    expect(onResize.mock.calls).toEqual([[310], [500], [150]]);
+  });
+
+  it("End does nothing without a maxHeight", () => {
+    const onResize = jest.fn();
+    const { editor } = renderEditor({ resizable: true, onResize });
+    const handle = screen.getByRole("separator", { name: "Resize editor" });
+    expect(handle).not.toHaveAttribute("aria-valuemax");
+    fireEvent.keyDown(handle, { key: "End" });
+    expect(editor.style.height).toBe("300px");
+    expect(onResize).not.toHaveBeenCalled();
+  });
+
+  it("updates the separator's value while dragging", () => {
+    const { container, editor } = renderEditor({ resizable: true });
+    const handle = container.querySelector(".tc-resize-handle")!;
+    mockRect(editor, { height: 300 });
+    fireEvent(handle, pointer("pointerdown", { clientY: 0 }));
+    fireEvent(document, pointer("pointermove", { clientY: 25 }));
+    fireEvent(document, pointer("pointerup", {}));
+    expect(handle).toHaveAttribute("aria-valuenow", "325");
+  });
+
+  it("keeps a dragged height when the editor re-renders for another prop", () => {
+    const { container, editor, rerender } = renderEditor({ resizable: true, placeholder: "one" });
+    mockRect(editor, { height: 300 });
+    const handle = container.querySelector(".tc-resize-handle")!;
+    fireEvent(handle, pointer("pointerdown", { clientY: 0 }));
+    fireEvent(document, pointer("pointermove", { clientY: 100 }));
+    fireEvent(document, pointer("pointerup", {}));
+
+    rerender(<Editor value="" onChange={() => undefined} resizable placeholder="two" />);
+    expect(editor.style.height).toBe("400px");
+  });
+
+  it("never puts the height into the emitted HTML", () => {
+    const { editor, onChange } = renderEditor({ resizable: true });
+    editor.innerHTML = "<p>text</p>";
+    fireEvent.input(editor);
+    expect(lastHtml(onChange)).toBe("<p>text</p>");
+  });
+
+  it("turning resizable off removes the inline sizes", () => {
+    const { editor, rerender } = renderEditor({ resizable: true });
+    rerender(<Editor value="" onChange={() => undefined} />);
+    expect(editor.style.height).toBe("");
+    expect(editor.style.minHeight).toBe("");
+  });
+});
+
 describe("Editor: commands", () => {
   it("creates safe links from the selection", () => {
     const { editor, onChange } = renderEditor({ value: "<p>hello</p>" });

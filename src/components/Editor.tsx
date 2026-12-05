@@ -57,6 +57,27 @@ export interface EditorProps {
    * - "plain": pastes text only.
    */
   pasteMode?: PasteMode;
+  /** Accessible name of the writing area, for screen readers. Default "Rich text editor". */
+  ariaLabel?: string;
+  /**
+   * Id of an element that names the writing area (e.g. your visible label). A `<label for>` can't
+   * name a contentEditable element, so use this instead. Takes precedence over `ariaLabel`.
+   */
+  ariaLabelledBy?: string;
+  /**
+   * Adds a handle at the bottom-right corner that resizes the writing area vertically (mouse,
+   * touch, or arrow keys when focused). The area then has a fixed height and scrolls its content.
+   * Off by default: the area keeps growing with its content.
+   */
+  resizable?: boolean;
+  /** Starting height when `resizable` (number = px, or any CSS length). Default 300. */
+  height?: number | string;
+  /** Smallest height the handle allows when `resizable`. Default 150. */
+  minHeight?: number | string;
+  /** Largest height the handle allows when `resizable`. No limit by default. */
+  maxHeight?: number | string;
+  /** Called with the new height in px after the user resizes (drag end or arrow key). */
+  onResize?: (height: number) => void;
   onChange: (content: string) => void;
 }
 
@@ -66,6 +87,12 @@ const SELECTED = "tc-selected";
 const DELETE_ZONE = { width: 60, height: 30 };
 const RESIZE_ZONE = 20;
 const MIN_IMAGE_WIDTH = 50;
+/** Resizable mode defaults; the starting height matches the CSS min-height of a non-resizable editor. */
+const DEFAULT_HEIGHT = 300;
+const DEFAULT_MIN_HEIGHT = 150;
+/** Arrow-key steps (px) for the editor resize handle; Shift uses the large step. */
+const RESIZE_KEY_STEP = 10;
+const RESIZE_KEY_STEP_LARGE = 50;
 /** Content longer than this is never "empty" (skips building textContent on every keystroke). */
 const EMPTY_CHECK_MAX_LENGTH = 100;
 
@@ -211,6 +238,55 @@ const restoreStyles = (root: HTMLElement) => {
   });
 };
 
+const toCssSize = (value: number | string) => (typeof value === "number" ? `${value}px` : value);
+
+interface HeightBounds {
+  min: number;
+  max: number;
+}
+
+/** The editor's min/max height in px, read from the computed style so any CSS unit works. */
+const heightBounds = (editor: HTMLElement): HeightBounds => {
+  const style = getComputedStyle(editor);
+  const max = parseFloat(style.maxHeight); // "none" -> NaN
+  return { min: parseFloat(style.minHeight) || 0, max: Number.isFinite(max) ? max : Number.POSITIVE_INFINITY };
+};
+
+/**
+ * The editor's layout height in CSS px, and the on-screen size of one CSS px. A `transform` or
+ * `zoom` on an ancestor makes the bounding rect differ from the CSS size, while pointer moves are in
+ * screen px. jsdom has no layout (offsetHeight 0), so it falls back to the rect, unscaled.
+ */
+const measureHeight = (editor: HTMLElement): { height: number; scale: number } => {
+  const onScreen = editor.getBoundingClientRect().height;
+  const layout = editor.offsetHeight;
+  if (!layout) return { height: onScreen, scale: 1 };
+  return { height: layout, scale: onScreen / layout || 1 };
+};
+
+/** Write a clamped px height on the content element (never part of the emitted HTML). */
+const applyHeight = (editor: HTMLElement, bounds: HeightBounds, height: number): number => {
+  const next = Math.round(Math.min(bounds.max, Math.max(bounds.min, height)));
+  editor.style.height = `${next}px`;
+  return next;
+};
+
+/**
+ * Expose the height on the resize handle: a focusable separator needs a value. Written to the DOM
+ * directly, like the height itself, so resizing never renders. `aria-valuetext` is set because a
+ * separator without `aria-valuemax` would otherwise be announced as a percentage of 100.
+ */
+const setHeightValue = (handle: HTMLElement, bounds: HeightBounds, height: number) => {
+  const now = Math.round(height);
+  handle.setAttribute("aria-valuenow", String(now));
+  handle.setAttribute("aria-valuetext", `${now} pixels`);
+  handle.setAttribute("aria-valuemin", String(Math.round(bounds.min)));
+  if (Number.isFinite(bounds.max)) handle.setAttribute("aria-valuemax", String(Math.round(bounds.max)));
+  else handle.removeAttribute("aria-valuemax");
+};
+
+const preventDefault = (event: { preventDefault: () => void }) => event.preventDefault();
+
 const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes("Files");
 
 /**
@@ -238,6 +314,7 @@ interface LatestProps {
   handleImageUpload?: (file: File) => Promise<string>;
   handleImageDelete?: (src: string) => Promise<void>;
   pasteMode: PasteMode;
+  onResize?: (height: number) => void;
 }
 
 interface EditorViewProps {
@@ -251,12 +328,18 @@ interface EditorViewProps {
   toolbarClassName?: string;
   placeholder?: string;
   theme: EditorTheme;
+  ariaLabel: string;
+  ariaLabelledBy?: string;
+  resizable: boolean;
+  height?: number | string;
+  minHeight?: number | string;
+  maxHeight?: number | string;
 }
 
 /**
  * The editor UI. Memoized and fed only stable props, so it does NOT re-render while the user types
  * (even when the parent passes a new inline `onChange` on every render). It re-renders only when
- * `isEditable`, a class name or the placeholder changes.
+ * `isEditable`, a class name, the placeholder, the theme or a resizable-mode prop changes.
  */
 const EditorView = memo(function EditorView({
   contentRef,
@@ -267,6 +350,12 @@ const EditorView = memo(function EditorView({
   toolbarClassName,
   placeholder,
   theme,
+  ariaLabel,
+  ariaLabelledBy,
+  resizable,
+  height,
+  minHeight,
+  maxHeight,
 }: EditorViewProps) {
   /** Last selection inside *this* editor; restored before commands run (focus may be in a toolbar input). */
   const savedRangeRef = useRef<Range | null>(null);
@@ -274,6 +363,8 @@ const EditorView = memo(function EditorView({
   const selectedImageRef = useRef<HTMLElement | null>(null);
   const dragDepthRef = useRef(0);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
+  const heightDragCleanupRef = useRef<(() => void) | null>(null);
+  const heightHandleRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const typingStyleRef = useRef<TypingStyle | null>(null);
 
@@ -310,6 +401,7 @@ const EditorView = memo(function EditorView({
     return () => {
       document.removeEventListener("selectionchange", saveSelection);
       resizeCleanupRef.current?.();
+      heightDragCleanupRef.current?.();
     };
   }, [saveSelection]);
 
@@ -821,10 +913,98 @@ const EditorView = memo(function EditorView({
     document.addEventListener("pointercancel", onUp);
   };
 
+  // ---- Editor height (resizable mode; written to the DOM directly, no React render while dragging) ----
+
+  /** Set a clamped height and mirror it on the handle's ARIA value. */
+  const resizeTo = (editor: HTMLElement, bounds: HeightBounds, height: number): number => {
+    const next = applyHeight(editor, bounds, height);
+    if (heightHandleRef.current) setHeightValue(heightHandleRef.current, bounds, next);
+    return next;
+  };
+
+  /** Refresh the handle's ARIA value from the rendered height (mount, size props, focus). */
+  const syncHeightValue = useCallback(() => {
+    const editor = contentRef.current;
+    const handle = heightHandleRef.current;
+    if (editor && handle) setHeightValue(handle, heightBounds(editor), measureHeight(editor).height);
+  }, [contentRef]);
+
+  useIsomorphicLayoutEffect(() => {
+    if (resizable) syncHeightValue();
+  }, [resizable, height, minHeight, maxHeight, syncHeightValue]);
+
+  const handleHeightPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const editor = contentRef.current;
+    // Primary button only: a right-click would resize while the context menu is open.
+    if (!editor || event.button !== 0) return;
+    event.preventDefault();
+    const bounds = heightBounds(editor);
+    const startY = event.clientY;
+    const { height: startHeight, scale } = measureHeight(editor);
+    let pendingY = startY;
+    let frame = 0;
+    let resized: number | null = null;
+
+    // Apply at most one height change per animation frame while dragging. The pointer moves in
+    // screen px; divide by the scale to get CSS px.
+    const apply = () => {
+      frame = 0;
+      resized = resizeTo(editor, bounds, startHeight + (pendingY - startY) / scale);
+    };
+    const onMove = (moveEvent: PointerEvent) => {
+      pendingY = moveEvent.clientY;
+      if (!frame) frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(apply) : (apply(), 0);
+    };
+    const cleanup = () => {
+      if (frame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
+      frame = 0;
+      document.removeEventListener("pointermove", onMove);
+      document.removeEventListener("pointerup", onUp);
+      document.removeEventListener("pointercancel", onUp);
+      heightDragCleanupRef.current = null;
+    };
+    const onUp = () => {
+      const hadPendingFrame = frame !== 0;
+      cleanup();
+      if (hadPendingFrame) apply(); // flush the last position
+      if (resized !== null) latest.current.onResize?.(resized);
+    };
+    heightDragCleanupRef.current?.();
+    heightDragCleanupRef.current = cleanup;
+    document.addEventListener("pointermove", onMove);
+    document.addEventListener("pointerup", onUp);
+    document.addEventListener("pointercancel", onUp);
+  };
+
+  /** Arrow keys step the height (Shift: larger steps); Home/End jump to the min/max height. */
+  const handleHeightKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const editor = contentRef.current;
+    if (!editor) return;
+    const bounds = heightBounds(editor);
+    const step = event.shiftKey ? RESIZE_KEY_STEP_LARGE : RESIZE_KEY_STEP;
+    let target: number;
+    if (event.key === "ArrowDown") target = measureHeight(editor).height + step;
+    else if (event.key === "ArrowUp") target = measureHeight(editor).height - step;
+    else if (event.key === "Home") target = bounds.min;
+    else if (event.key === "End" && Number.isFinite(bounds.max)) target = bounds.max;
+    else return;
+    event.preventDefault();
+    latest.current.onResize?.(resizeTo(editor, bounds, target));
+  };
+
+  // React only writes these when a prop changes, so a dragged height survives unrelated re-renders.
+  const contentStyle = resizable
+    ? {
+        height: toCssSize(height ?? DEFAULT_HEIGHT),
+        minHeight: toCssSize(minHeight ?? DEFAULT_MIN_HEIGHT),
+        maxHeight: maxHeight === undefined ? undefined : toCssSize(maxHeight),
+      }
+    : undefined;
+
   return (
     <div
       ref={rootRef}
-      className={`textcrafter${isEditable ? " tc-editable" : ""} ${editorClassName ?? "tc-frame"}`}
+      className={`textcrafter${isEditable ? " tc-editable" : ""}${resizable ? " tc-resizable" : ""} ${editorClassName ?? "tc-frame"}`}
       data-textcrafter-theme={theme === "system" ? undefined : theme}
       onMouseDownCapture={saveSelection}
       onClickCapture={saveSelection}
@@ -852,9 +1032,12 @@ const EditorView = memo(function EditorView({
         data-testid="editor"
         data-placeholder={placeholder}
         ref={contentRef}
+        style={contentStyle}
         contentEditable={isEditable}
         suppressContentEditableWarning
         role="textbox"
+        aria-label={ariaLabelledBy ? undefined : ariaLabel}
+        aria-labelledby={ariaLabelledBy}
         aria-multiline="true"
         aria-readonly={!isEditable}
         aria-placeholder={placeholder}
@@ -873,6 +1056,24 @@ const EditorView = memo(function EditorView({
           if (!rootRef.current?.contains(event.relatedTarget as Node | null)) typingStyleRef.current = null;
         }}
       />
+
+      {resizable && (
+        <div
+          ref={heightHandleRef}
+          className="tc-resize-handle"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize editor"
+          title="Drag to resize"
+          tabIndex={0}
+          // The rendered height can change without a resize (e.g. a "vh" height); refresh the value.
+          onFocus={syncHeightValue}
+          onPointerDown={handleHeightPointerDown}
+          // Keep focus and the caret in the content while dragging.
+          onMouseDown={preventDefault}
+          onKeyDown={handleHeightKeyDown}
+        />
+      )}
     </div>
   );
 });
@@ -892,16 +1093,23 @@ const Editor: FC<EditorProps> = ({
   placeholder,
   theme = "system",
   pasteMode = "clean",
+  ariaLabel = "Rich text editor",
+  ariaLabelledBy,
+  resizable = false,
+  height,
+  minHeight,
+  maxHeight,
+  onResize,
   handleImageUpload,
   handleImageDelete,
 }) => {
   const contentRef = useRef<HTMLDivElement>(null);
   /** Last HTML we emitted (or applied), to tell our own updates apart from external `value` changes. */
   const lastHtmlRef = useRef<string | undefined>(undefined);
-  const latest = useRef<LatestProps>({ onChange, isServer, isEditable, handleImageUpload, handleImageDelete, pasteMode });
+  const latest = useRef<LatestProps>({ onChange, isServer, isEditable, handleImageUpload, handleImageDelete, pasteMode, onResize });
 
   useIsomorphicLayoutEffect(() => {
-    latest.current = { onChange, isServer, isEditable, handleImageUpload, handleImageDelete, pasteMode };
+    latest.current = { onChange, isServer, isEditable, handleImageUpload, handleImageDelete, pasteMode, onResize };
   });
 
   // Sync external `value` into the DOM only when it differs from what we emitted (keeps the caret
@@ -930,6 +1138,12 @@ const Editor: FC<EditorProps> = ({
       toolbarClassName={toolbarClassName}
       placeholder={placeholder}
       theme={theme}
+      ariaLabel={ariaLabel}
+      ariaLabelledBy={ariaLabelledBy}
+      resizable={resizable}
+      height={height}
+      minHeight={minHeight}
+      maxHeight={maxHeight}
     />
   );
 };
