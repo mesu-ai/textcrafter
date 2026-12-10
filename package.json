@@ -52,7 +52,10 @@
     "paste-from-word",
     "blog-editor"
   ],
-  "author": "mesu",
+  "author": {
+    "name": "Md Ibrahim Adham Mesu",
+    "url": "https://github.com/mesu-ai"
+  },
   "license": "MIT",
   "repository": {
     "type": "git",

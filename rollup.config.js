@@ -1,11 +1,17 @@
 import terser from "@rollup/plugin-terser";
 import typescript from "@rollup/plugin-typescript";
 import postcss from "rollup-plugin-postcss";
+import { readFileSync } from "node:fs";
 
 const devMode = process.env.NODE_ENV === "development";
+const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
+
+// `/*!` keeps the notice through terser, so copies of the bundle carry the copyright.
+const license = `/*! ${pkg.name} v${pkg.version} | ${pkg.license} License | (c) ${pkg.author.name} | ${pkg.homepage} */`;
 
 // Lets Next.js App Router (React Server Components) import the editor without a wrapper file.
-const banner = '"use client";';
+// A comment before the directive is allowed: it is still the first statement.
+const banner = `${license}\n"use client";`;
 
 export default {
   input: "src/index.ts",
